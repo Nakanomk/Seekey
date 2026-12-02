@@ -14,9 +14,21 @@ static char *self;
 static char *sandbox;
 static GTestDBus *test_bus;
 
-static void accept_tightening(GSimpleAction *a, GVariant *v, gpointer ignore)
+static int other_session_editor(void);
+static int delegated_start(void);
+
+typedef struct {
+    SeekeyRuntimeLock *lock;
+    gboolean ignore;
+    gboolean release_on_apply;
+} Fixture;
+
+static void accept_tightening(GSimpleAction *a, GVariant *v, gpointer data)
 {
-    if (GPOINTER_TO_INT(ignore)) return;
+    Fixture *fixture = data;
+    if (fixture->ignore) return;
+    if (fixture->release_on_apply)
+        g_clear_pointer(&fixture->lock, seekey_runtime_lock_free);
     g_autoptr(GVariant) old = g_action_get_state(G_ACTION(a));
     if (seekey_privacy_rank(g_variant_get_string(v, NULL)) >
         seekey_privacy_rank(g_variant_get_string(old, NULL)))
@@ -39,6 +51,10 @@ static int serve_fixture(int argc, char **argv)
     /* Never own a name outside the explicitly supplied nested test bus. */
     if (g_strcmp0(g_getenv("SEEKEY_TEST_PRIVATE_BUS"), g_getenv("DBUS_SESSION_BUS_ADDRESS")) != 0 ||
         !g_getenv("SEEKEY_TEST_PRIVATE_BUS") || !g_getenv("SEEKEY_TEST_PRINT_EXE")) return 2;
+    if (argc == 2 && g_str_equal(argv[1], "--fixture-other-editor"))
+        return other_session_editor();
+    if (argc == 2 && g_str_equal(argv[1], "--fixture-delegated-editor"))
+        return delegated_start();
     if (argc == 2 && g_str_equal(argv[1], "--fixture-no-bus")) {
         SeekeyConfig c;
         seekey_config_set_defaults(&c);
@@ -55,6 +71,14 @@ static int serve_fixture(int argc, char **argv)
         ignore = g_str_equal(argv[1], "--fixture-ignore");
         mode = g_strdup("full");
     } else {
+        /* A cooperative wrapper which serves no actions itself. Start must
+         * not mistake its child's registration for that of the spawned PID. */
+        if (g_getenv("SEEKEY_TEST_DELEGATE")) {
+            g_autoptr(GSubprocess) helper = g_subprocess_new(G_SUBPROCESS_FLAGS_NONE,
+                NULL, "/proc/self/exe", "--fixture-supported", NULL);
+            g_assert_nonnull(helper);
+            return g_subprocess_wait_check(helper, NULL, NULL) ? 0 : 1;
+        }
         g_autofree const char **args = g_new0(const char *, argc + 2);
         args[0] = g_getenv("SEEKEY_TEST_PRINT_EXE");
         args[1] = "--print-config";
@@ -72,12 +96,20 @@ static int serve_fixture(int argc, char **argv)
         mode = g_key_file_get_string(parsed, "general", "typing-display", NULL);
     }
 
+    Fixture fixture = {
+        .ignore = ignore,
+        .release_on_apply = argc == 2 && g_str_equal(argv[1], "--fixture-releasing"),
+    };
+    if (!(argc == 2 && g_str_equal(argv[1], "--fixture-bus-only"))) {
+        fixture.lock = seekey_runtime_lock_acquire("seekey-overlay.lock", NULL);
+        g_assert_nonnull(fixture.lock);
+    }
     g_autoptr(GMainLoop) loop = g_main_loop_new(NULL, FALSE);
     g_autoptr(GSimpleActionGroup) actions = g_simple_action_group_new();
     if (!legacy) {
         g_autoptr(GSimpleAction) privacy = g_simple_action_new_stateful("tighten-privacy",
             G_VARIANT_TYPE_STRING, g_variant_new_string(mode));
-        g_signal_connect(privacy, "activate", G_CALLBACK(accept_tightening), GINT_TO_POINTER(ignore));
+        g_signal_connect(privacy, "activate", G_CALLBACK(accept_tightening), &fixture);
         g_action_map_add_action(G_ACTION_MAP(actions), G_ACTION(privacy));
     }
     g_autoptr(GSimpleAction) quit = g_simple_action_new("quit-overlay", NULL);
@@ -86,6 +118,7 @@ static int serve_fixture(int argc, char **argv)
     g_autoptr(GError) error = NULL;
     g_autoptr(GDBusConnection) bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, &error);
     g_assert_no_error(error);
+    if (fixture.lock) g_assert_true(seekey_runtime_lock_bind_bus(fixture.lock, bus));
     guint export = g_dbus_connection_export_action_group(bus, "/dev/seekey", G_ACTION_GROUP(actions), &error);
     g_assert_no_error(error);
     g_autoptr(GVariant) acquired = g_dbus_connection_call_sync(bus, "org.freedesktop.DBus",
@@ -99,6 +132,7 @@ static int serve_fixture(int argc, char **argv)
     g_main_loop_run(loop);
     g_dbus_connection_flush_sync(bus, NULL, NULL);
     g_dbus_connection_unexport_action_group(bus, export);
+    seekey_runtime_lock_free(fixture.lock);
     return 0;
 }
 
@@ -223,6 +257,116 @@ static void unsupported_receiver(gconstpointer flag)
     g_assert_true(g_subprocess_wait_check(child, NULL, NULL));
 }
 
+/* Exercise the pre-ProcessFD broker proof even on a newer test daemon. */
+static void check_bus_binding(gboolean expected)
+{
+    g_autoptr(GDBusConnection) bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL);
+    g_autoptr(GVariant) reply = g_dbus_connection_call_sync(
+        bus, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+        "GetNameOwner", g_variant_new("(s)", "dev.seekey"), G_VARIANT_TYPE("(s)"),
+        G_DBUS_CALL_FLAGS_NO_AUTO_START, 2000, NULL, NULL);
+    g_assert_nonnull(reply);
+    const char *owner;
+    g_variant_get(reply, "(&s)", &owner);
+    pid_t pid;
+    g_assert_true(seekey_runtime_lock_holder("seekey-overlay.lock", &pid, NULL));
+    g_assert_cmpint(seekey_runtime_lock_matches_bus("seekey-overlay.lock", bus, owner,
+                                                   pid, NULL), ==, expected);
+}
+
+/* The other editor runs in a fresh process so GTestDBus can create a second
+ * private bus without changing the first editor's cached connection. Both
+ * sessions deliberately use the same isolated runtime directory. */
+static int other_session_editor(void)
+{
+    self = g_file_read_link("/proc/self/exe", NULL);
+    g_autoptr(GTestDBus) other = g_test_dbus_new(G_TEST_DBUS_NONE);
+    g_autofree char *runtime = g_strdup(g_get_user_runtime_dir());
+    g_test_dbus_up(other);
+    g_setenv("XDG_RUNTIME_DIR", runtime, TRUE);
+    g_setenv("SEEKEY_TEST_PRIVATE_BUS", g_test_dbus_get_bus_address(other), TRUE);
+    g_autoptr(GSubprocess) responder = start_fixture("--fixture-bus-only");
+    check_bus_binding(FALSE);
+    SeekeyConfig c;
+    seekey_config_set_defaults(&c);
+    g_strlcpy(c.typing_display, "off", sizeof(c.typing_display));
+    save_result(&c, "other-session.ini", TRUE, "unconfirmed");
+    g_autoptr(GError) error = NULL;
+    g_assert_false(seekey_editor_start_overlay(&c, &error));
+    g_assert_error(error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED);
+    g_clear_error(&error);
+    g_assert_false(seekey_editor_request_stop(&error));
+    g_assert_error(error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED);
+    /* Stop is denied, and neither Save nor Start sent a tightening to this
+     * unrelated process. Inspect its synthetic action state before teardown. */
+    g_autoptr(GDBusConnection) bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL);
+    g_autoptr(GVariant) desc = g_dbus_connection_call_sync(bus, "dev.seekey", "/dev/seekey",
+        "org.gtk.Actions", "Describe", g_variant_new("(s)", "tighten-privacy"),
+        G_VARIANT_TYPE("((bgav))"), G_DBUS_CALL_FLAGS_NO_AUTO_START, 2000, NULL, NULL);
+    g_assert_nonnull(desc);
+    g_autoptr(GVariant) action = g_variant_get_child_value(desc, 0);
+    g_autoptr(GVariant) states = g_variant_get_child_value(action, 2);
+    g_autoptr(GVariant) state = NULL;
+    g_variant_get_child(states, 0, "v", &state);
+    g_assert_cmpstr(g_variant_get_string(state, NULL), ==, "full");
+    g_subprocess_force_exit(responder);
+    g_assert_true(g_subprocess_wait(responder, NULL, NULL));
+    g_clear_object(&bus);
+    g_test_dbus_down(other);
+    g_free(self);
+    return 0;
+}
+
+static void parallel_sessions(void)
+{
+    g_autoptr(GSubprocess) holder = start_fixture("--fixture-supported");
+    check_bus_binding(TRUE);
+    g_autoptr(GSubprocess) editor = g_subprocess_new(G_SUBPROCESS_FLAGS_NONE, NULL,
+        self, "--fixture-other-editor", NULL);
+    g_assert_nonnull(editor);
+    g_assert_true(g_subprocess_wait_check(editor, NULL, NULL));
+    stop_fixture();
+    g_assert_true(g_subprocess_wait_check(holder, NULL, NULL));
+}
+
+/* The cooperative owner is still connected and returns the new state, but
+ * released its lock while handling the request. This is not a live receipt. */
+static void require_continuous_holder(void)
+{
+    g_autoptr(GSubprocess) responder = start_fixture("--fixture-releasing");
+    SeekeyConfig c;
+    seekey_config_set_defaults(&c);
+    g_strlcpy(c.typing_display, "off", sizeof(c.typing_display));
+    g_autoptr(GError) error = NULL;
+    g_assert_false(seekey_editor_start_overlay(&c, &error));
+    g_assert_nonnull(error);
+    g_subprocess_force_exit(responder);
+    g_assert_true(g_subprocess_wait(responder, NULL, NULL));
+    wait_owner(FALSE);
+}
+
+static int delegated_start(void)
+{
+    SeekeyConfig c;
+    seekey_config_set_defaults(&c);
+    g_autoptr(GError) error = NULL;
+    g_assert_false(seekey_editor_start_overlay(&c, &error));
+    g_assert_error(error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED);
+    /* This is now an existing overlay: Stop may address the genuine holder. */
+    stop_fixture();
+    return 0;
+}
+
+static void require_direct_child(void)
+{
+    g_autoptr(GSubprocessLauncher) launcher = g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_NONE);
+    g_subprocess_launcher_setenv(launcher, "SEEKEY_TEST_DELEGATE", "1", TRUE);
+    g_autoptr(GSubprocess) editor = g_subprocess_launcher_spawn(launcher, NULL, self,
+        "--fixture-delegated-editor", NULL);
+    g_assert_nonnull(editor);
+    g_assert_true(g_subprocess_wait_check(editor, NULL, NULL));
+}
+
 static void assert_initial_mode(const char *expected)
 {
     g_autoptr(GKeyFile) initial = g_key_file_new();
@@ -329,7 +473,9 @@ int main(int argc, char **argv)
     g_autofree char *entry = g_strdup_printf("[D-BUS Service]\nName=dev.seekey\nExec=/usr/bin/touch %s\n", quoted);
     g_assert_true(g_file_set_contents(service, entry, -1, NULL));
     g_test_dbus_add_service_dir(test_bus, services);
+    g_autofree char *runtime = g_strdup(g_get_user_runtime_dir());
     g_test_dbus_up(test_bus);
+    g_setenv("XDG_RUNTIME_DIR", runtime, TRUE);
     g_setenv("SEEKEY_TEST_PRIVATE_BUS", g_test_dbus_get_bus_address(test_bus), TRUE);
     g_test_add_func("/privacy/absent-or-unreachable", no_receiver);
     g_test_add_func("/privacy/overlay-query-tracks-owner", overlay_query_tracks_application_owner);
@@ -337,6 +483,9 @@ int main(int argc, char **argv)
     g_test_add_data_func("/privacy/missing-action", "--fixture-legacy", unsupported_receiver);
     g_test_add_data_func("/privacy/ignored-action", "--fixture-ignore", unsupported_receiver);
     g_test_add_func("/privacy/child-start", launch);
+    g_test_add_func("/privacy/separate-session-receiver", parallel_sessions);
+    g_test_add_func("/privacy/start-requires-direct-child", require_direct_child);
+    g_test_add_func("/privacy/release-during-confirmation", require_continuous_holder);
     int result = g_test_run();
     g_test_dbus_down(test_bus);
     g_object_unref(test_bus);

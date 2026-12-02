@@ -4,17 +4,18 @@
 
 **A tiny Wayland keyboard visualizer.**
 
-Shows your last keystrokes as floating bubbles or an animated Bongo Cat
-anchored to the bottom of the screen — see keyboard activity at a glance
-without breaking your flow.
+See the last few keystrokes as floating bubbles, or let a Bongo Cat tap along as you type.
 
-![image-20260627131530605](https://img.nkns.cc/2026/06/0de85ce2c0f23714d6743a3e4696fbca.png)
+<picture>
+  <source media="(max-width: 600px)" srcset="docs/images/seekey-hero-mobile.webp">
+  <img src="docs/images/seekey-hero.webp" width="100%" alt="Seekey on four Touhou wallpapers: glass bubbles show Shift, Ctrl + C, Ctrl + C x3 and Hello world! Each wallpaper supplies its own Matugen colors.">
+</picture>
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 ![Language: C](https://img.shields.io/badge/Language-C-00599C.svg)
 ![Platform: Linux](https://img.shields.io/badge/Platform-Linux%20%2F%20Wayland-FCC624.svg)
 ![GTK4](https://img.shields.io/badge/GTK-4-7FE7FE.svg)
-![Version](https://img.shields.io/badge/version-0.3.2-44cc11.svg)
+[![Release: v0.3.3](https://img.shields.io/badge/version-0.3.3-44cc11.svg)](https://github.com/Nakanomk/Seekey/releases/tag/v0.3.3)
 <!-- ALL-CONTRIBUTORS-BADGE:START - Do not remove or modify this section -->
 [![All Contributors](https://img.shields.io/badge/all_contributors-3-orange.svg?style=flat-square)](#contributors-)
 <!-- ALL-CONTRIBUTORS-BADGE:END -->
@@ -25,23 +26,24 @@ without breaking your flow.
 
 ---
 
-## What Seekey shows
+## ✨ What is this?
 
-Seekey puts recent shortcuts on screen without taking keyboard focus. Use it for a screencast or a live tutorial: show key bubbles, optionally include clicks and scrolling, or let a Bongo Cat play the keyboard instead.
+Ever watched a tutorial where a window moved and nobody said which shortcut did it?
+Seekey shows the keys along the bottom of your Wayland desktop. The overlay lets
+clicks through and doesn't take keyboard focus. For a quieter corner of the screen,
+switch to Bongo Cat: its paws follow the keys you hold on a little US keyboard.
 
-**Stable release:** [v0.3.2](https://github.com/Nakanomk/Seekey/releases/tag/v0.3.2) includes the features below. The Wiki follows `main`; distribution packages may lag behind the upstream release.
+> Recording a tutorial? Try the settings preview first. It plays sample input;
+> you can choose a look without showing a single real keystroke.
 
-## Install or build
+---
 
-**Ordinary installation.** On Arch, choose `seekey` (tagged release) or `seekey-git` (builds `main`) from the AUR. From a cloned Seekey checkout, the installer is another option:
+## 🚀 Quick start
 
-```sh
-./install.sh
-```
-
-The default puts the program in `~/.local/bin`; installing missing dependencies or a system udev rule can still require sudo. It does **not** install or replace niri. The desktop entry uses `--xdg` and offers a choice of settings or overlay on first launch.
-
-**Build without installing.** Install the [build dependencies](https://github.com/Nakanomk/Seekey/wiki/Build-from-Source), then run in the checkout:
+Get the [v0.3.3 source](https://github.com/Nakanomk/Seekey/releases/tag/v0.3.3)
+on GitHub; this release is **not published to the AUR**. With the
+[build dependencies](https://github.com/Nakanomk/Seekey/wiki/Build-from-Source)
+installed, try it from the source directory without installing:
 
 ```sh
 make
@@ -49,31 +51,96 @@ make
 ./seekey --xdg --config-gui
 ```
 
-Use `--config-tui` for a terminal editor. `--config PATH` takes precedence over `--xdg`; without either, Seekey reads `./seekey.ini` if present, otherwise its built-in defaults. Use `seekey --xdg` for an installed overlay that shares the desktop menu's config.
+The menu uses fuzzel ≥ 1.11 when available, or GTK otherwise. Prefer a terminal?
+Use `--config-tui` instead. If a real overlay is already running, the editor leaves
+it on screen rather than drawing a second preview. Save and restart that overlay
+to apply general appearance changes.
 
-## Features
+When you're ready to show real input, run `./seekey --xdg` from your desktop
+session. The desktop entry also uses `--xdg`. Without it, Seekey uses
+`./seekey.ini` if present, then built-in defaults. An explicit `--config PATH`
+takes priority. See the [example INI](seekey.ini.example) for a starting point.
 
-- **Bubbles or cat.** `--show-mouse` adds mouse buttons, touchpad taps and scrolling to bubbles, not pointer motion. `--visual-mode bongocat` shows held keys on a fixed 105-position US keyboard. See [Configuration](https://github.com/Nakanomk/Seekey/wiki/Configuration) for grouping, paw selection and the limits of the built-in key map.
-- **Capsules.** `swap-accent-edge` exchanges each bubble’s fill and edge, including its glass tint. Normal and placeholder text keep their theme color when readable; otherwise Seekey picks light or dark text for the new fill. Set `foreground` or `placeholder-foreground` to pin either text color. Flat and optical bubbles share the default `key-radius=auto` silhouette; a numeric radius (0–80) changes only flat corners.
-- **Optional StackLife material.** Only patched niri can refract the already-composed scene behind a layer-shell bubble. Seekey sends geometry, colors and opacity, never key labels; it receives no pixels. [StackLife on niri](https://github.com/Nakanomk/Seekey/wiki/StackLife-on-niri) covers installation, updates and the return to stock.
-- **Colors and action icons.** Matugen's native JSON works without a template. A dynamic theme or `@matugen:` reference follows valid palette replacements in place; a failed reload keeps the previous colors. Fn shortcuts use the action Linux reports (e.g. brightness), not a guess based on an F-key number.
-- **Editors.** The graphical menu uses fuzzel ≥ 1.11 or a built-in GTK backend. Unsaved appearance changes go to a synthetic preview that reads no devices. If a real overlay is already visible, it stays visible instead; general appearance edits take effect on restart.
+> **Preview works, but no keys appear live?** Seekey needs **both** OS permission
+> to read the device and login1 verification of the capture process's **own**
+> active, unlocked, local session on that device's seat. A session ID in the
+> environment cannot authorize a sessionless service. The installer does not
+> grant device access; ask your administrator about local policy.
 
-## Privacy and desktop support
+---
 
-Device permissions are necessary, **not authorization to capture**. Seekey also requires login1 (systemd-logind or elogind) to identify an active, unlocked, local session belonging to the same user, and checks the device seat. Losing authorization closes the readers and clears queued input, visible content and held cat keys. Prefer active-session `uaccess`; persistent `input` group access exposes devices to other programs and does not bypass Seekey's checks.
+## 🌟 Highlights
 
-`typing-display=full` is the default. `masked` shows one fixed label per typing burst, not its length; `off` hides ordinary character activity, not shortcuts or non-text actions. This also protects text-producing AltGr/ambiguous Ctrl+Alt chords, ISO/numpad characters, debug output and cat highlights. Editors can tighten privacy live; saving to disk and receiving confirmation from a running overlay are separate. Relaxing it requires a restart. **Stop the overlay if no activity may be visible:** Seekey cannot recognize password fields or a lock the desktop does not report to login1.
+| Try this | What you'll see |
+|---|---|
+| Show a click | `--show-mouse` adds mouse buttons, touchpad taps and scrolling to bubbles. Moving the pointer alone draws nothing. |
+| Switch to the cat | `--visual-mode bongocat` highlights held keys on 105 fixed US key positions, independent of your layout or input method. |
+| Match your desktop | Choose a theme or use Matugen's native JSON. A dynamic theme or `@matugen:` color follows valid palette changes; a bad update keeps the last good colors. |
+| Shape a bubble | `key-radius=auto` makes a capsule; `0`–`80` changes flat corners only. `swap-accent-edge` exchanges fill and edge, including the glass tint. Inherited text adjusts for contrast; explicit text colors stay put. |
+| Show a media key | Fn icons follow the action Linux reports, such as volume or brightness. An ordinary F2 stays F2; an action that firmware doesn't report can't be shown. |
 
-Layer-shell positioning and StackLife optics are separate capabilities. KWin Wayland can support layer-shell; stock niri still renders flat. Without layer-shell, `auto` uses a normal window subject to the desktop's positioning rules. High contrast, power saver or disabled optics also keep the flat face.
+**Flat or glass?** Layer-shell lets the bubbles stay anchored. Without it, `auto`
+uses a normal window positioned by your desktop. Stock niri draws flat bubbles.
+Only the [optional niri port](contrib/niri/README.md) refracts the scene beneath
+a layer-shell bubble. The compositor gets geometry, colors and opacity, **not key
+labels**; Seekey gets no pixels back. High contrast, power saver, disabled optics
+or an exhausted rendering budget also keep the flat look.
 
-## Wiki
+### Choose what viewers can see
 
-- **Set up:** [Installation](https://github.com/Nakanomk/Seekey/wiki/Installation) · [Build from Source](https://github.com/Nakanomk/Seekey/wiki/Build-from-Source) · [Autostart](https://github.com/Nakanomk/Seekey/wiki/Autostart)
-- **Configure:** [Configuration](https://github.com/Nakanomk/Seekey/wiki/Configuration) · [Field reference](https://github.com/Nakanomk/Seekey/wiki/Configuration-Reference) · [GUI](https://github.com/Nakanomk/Seekey/wiki/GUI-Editor) · [TUI](https://github.com/Nakanomk/Seekey/wiki/TUI-Editor)
-- **Appearance:** [Themes and Icons](https://github.com/Nakanomk/Seekey/wiki/Themes-and-Icons) · [Matugen](https://github.com/Nakanomk/Seekey/wiki/Matugen-Integration) · [StackLife on niri](https://github.com/Nakanomk/Seekey/wiki/StackLife-on-niri)
-- **Desktop:** [Compositor Compatibility](https://github.com/Nakanomk/Seekey/wiki/Compositor-Compatibility) · [Window Position](https://github.com/Nakanomk/Seekey/wiki/Window-Position) · [Troubleshooting](https://github.com/Nakanomk/Seekey/wiki/Troubleshooting)
-- **Contribute:** [Architecture](https://github.com/Nakanomk/Seekey/wiki/Architecture) · [Testing](https://github.com/Nakanomk/Seekey/wiki/Testing) · [Translations](https://github.com/Nakanomk/Seekey/wiki/Translations)
+`typing-display=full` shows typed characters by default. `masked` shows one fixed
+label per typing burst, not its length; `off` hides the character keys. Both
+protect the `A` in `Ctrl+A`, even in debug output and cat highlights. Non-text
+shortcuts such as `Ctrl+F2` can still appear.
+
+The editor can tighten privacy live; a disk save alone does **not** confirm the
+running overlay changed. Relaxing privacy requires a restart. The live overlay
+and controls need a private, user-owned `XDG_RUNTIME_DIR`.
+
+If capture loses authorization, Seekey closes its readers and clears pending input,
+visible history and held cat keys. It pauses if it can't monitor device permissions
+and drops a queue that overruns rather than replaying old keys. It cannot recognize
+password fields or a lock your desktop doesn't report to login1. **Stop the overlay
+if no activity may be visible.**
+
+---
+
+## 📦 Install
+
+Run `./install.sh` from the release source to build and install under `~/.local`,
+including the desktop entry. Use `--system` for `/usr/local`; `--uninstall` reverses
+an install (add `--system` for a system install). Even a user install may request
+sudo for missing dependencies or old rule cleanup. The [installer](install.sh)
+does **not** add device ACLs, install an input rule, change group membership or
+replace niri.
+
+### Upgrading from v0.3.2 or earlier
+
+1. **Check both rule locations.** The old `70-seekey-input.rules` requested
+   `uaccess` for *all* input event devices, not just for Seekey. Earlier installs
+   used `99-seekey.rules` and the `input` group. On install or uninstall, the
+   v0.3.3 script removes only exact shipped copies in `/etc/udev/rules.d/`.
+   It leaves custom files, symlinks and group memberships alone. `--no-input`
+   skips even this check and leaves any rules in place.
+2. **Use the package manager for package-owned rules.** If a copy is in
+   `/usr/lib/udev/rules.d/`, upgrade to a package that no longer ships it or
+   uninstall the old package. Review any custom rules with your administrator.
+3. **Reboot after all old rules are gone.** Deleting a rule does not clear
+   existing device ACLs; reloading udev or even removing an ACL cannot close
+   another process's open input handle. Rebooting closes those handles and
+   recreates the devices under current policy. Other OS rules or `input` group
+   membership may still grant access; don't clear unrelated ACLs or groups.
+
+---
+
+## 📚 Where to go next
+
+| I want to… | Start here |
+|---|---|
+| Set up my desktop | [Build from source](https://github.com/Nakanomk/Seekey/wiki/Build-from-Source) · [Window position](https://github.com/Nakanomk/Seekey/wiki/Window-Position) · [Compositor compatibility](https://github.com/Nakanomk/Seekey/wiki/Compositor-Compatibility) |
+| Change a setting | [Example INI](seekey.ini.example) · [Field reference](https://github.com/Nakanomk/Seekey/wiki/Configuration-Reference) · [GUI](https://github.com/Nakanomk/Seekey/wiki/GUI-Editor) · [TUI](https://github.com/Nakanomk/Seekey/wiki/TUI-Editor) |
+| Change the look | [Themes and icons](https://github.com/Nakanomk/Seekey/wiki/Themes-and-Icons) · [Matugen](https://github.com/Nakanomk/Seekey/wiki/Matugen-Integration) · [StackLife on niri](contrib/niri/README.md) |
+| Contribute | [Architecture](https://github.com/Nakanomk/Seekey/wiki/Architecture) · [Testing](https://github.com/Nakanomk/Seekey/wiki/Testing) · [Translations](https://github.com/Nakanomk/Seekey/wiki/Translations) |
 
 ---
 
@@ -114,5 +181,7 @@ Node.js is only needed for this maintenance command, not to build or run Seekey.
 ## 📄 License
 
 Seekey is [MIT licensed](LICENSE). The [Bongo Cat assets](data/bongocat/SOURCE.json) have their [own MIT notice](data/bongocat/LICENSE-MIT); the [optional compositor port](contrib/niri/README.md) carries separate [licenses and attribution](contrib/niri/licenses/).
+
+The header uses cropped screenshots with synthetic input. The underlying Touhou wallpaper artwork is not covered by Seekey’s MIT license.
 
 </div>

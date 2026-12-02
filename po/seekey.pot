@@ -6,9 +6,9 @@
 #, fuzzy
 msgid ""
 msgstr ""
-"Project-Id-Version: seekey 0.3.2\n"
+"Project-Id-Version: seekey 0.3.3\n"
 "Report-Msgid-Bugs-To: https://github.com/Nakanomk/seekey/issues\n"
-"POT-Creation-Date: 2026-12-02 04:38-0800\n"
+"POT-Creation-Date: 2026-12-02 05:33-0800\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -17,101 +17,102 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 
-#: src/main.c:479
+#: src/main.c:488
 msgid "seekey: map fired but no GdkSurface available\n"
 msgstr ""
 
-#: src/main.c:487
+#: src/main.c:496
 msgid "seekey: input region set to empty (click-through enabled)\n"
 msgstr ""
 
-#: src/main.c:509
+#: src/main.c:518
 msgid "seekey: compositor unknown (no WAYLAND_DISPLAY)\n"
 msgstr ""
 
-#: src/main.c:514
+#: src/main.c:523
 #, c-format
 msgid "seekey: compositor %s\n"
 msgstr ""
 
-#: src/main.c:525
+#: src/main.c:534
 msgid ""
 "  hint: KWinFT (KDE wlroots fork) supports wlr-layer-shell; layer-shell=auto "
 "works well."
 msgstr ""
 
-#: src/main.c:527
+#: src/main.c:536
 msgid "  hint: Hyprland supports wlr-layer-shell; layer-shell=auto works well."
 msgstr ""
 
-#: src/main.c:528
+#: src/main.c:537
 msgid ""
 "  hint: layer-shell works; window is anchored to the chosen edge and follows "
 "the focused monitor (persisted across sessions)."
 msgstr ""
 
-#: src/main.c:530
+#: src/main.c:539
 msgid "  hint: Sway supports wlr-layer-shell; layer-shell=auto works well."
 msgstr ""
 
-#: src/main.c:531
+#: src/main.c:540
 msgid "  hint: river supports wlr-layer-shell; layer-shell=auto works well."
 msgstr ""
 
-#: src/main.c:532
+#: src/main.c:541
 msgid "  hint: Wayfire supports wlr-layer-shell; layer-shell=auto works well."
 msgstr ""
 
-#: src/main.c:533
+#: src/main.c:542
 msgid "  hint: labwc supports wlr-layer-shell; layer-shell=auto works well."
 msgstr ""
 
-#: src/main.c:534
+#: src/main.c:543
 msgid ""
 "  hint: KWin on Wayland supports layer-shell; install gtk4-layer-shell and "
 "use layer-shell=auto to enable edge anchoring."
 msgstr ""
 
-#: src/main.c:536
+#: src/main.c:545
 msgid ""
 "  hint: GNOME does not support layer-shell; fallback window placement is "
 "controlled by the desktop. See the Window Position wiki for limitations."
 msgstr ""
 
-#: src/main.c:558 src/main.c:659 src/main.c:973 src/main.c:985 src/main.c:1006
-#: src/main.c:1016 src/main.c:1026 src/main.c:1042 src/main.c:1057
+#: src/main.c:567 src/main.c:691 src/main.c:1004 src/main.c:1016
+#: src/main.c:1037 src/main.c:1047 src/main.c:1057 src/main.c:1073
+#: src/main.c:1088
 #, c-format
 msgid "seekey: %s\n"
 msgstr ""
 
-#: src/main.c:563
+#: src/main.c:572
 msgid ""
 "seekey: no readable keyboard found; waiting for /dev/input devices or "
 "permission changes\n"
 msgstr ""
 
-#: src/main.c:715
+#: src/main.c:747
 #, c-format
 msgid "seekey: saved monitor '%s' not found, using default\n"
 msgstr ""
 
-#: src/main.c:725
+#: src/main.c:757
 #, c-format
 msgid "seekey: layer-shell required but unavailable: %s\n"
 msgstr ""
 
-#: src/main.c:727
+#: src/main.c:759
 msgid ""
 "seekey: install gtk4-layer-shell and use a compositor that supports wlr-"
 "layer-shell.\n"
 msgstr ""
 
-#: src/main.c:734
+#: src/main.c:766
 #, c-format
 msgid "seekey: using fallback window: %s\n"
 msgstr ""
 
-#: src/main.c:735
+#: src/main.c:767
 msgid ""
 "seekey: NOTE: layer-shell is not active; the compositor controls window "
 "placement.\n"
@@ -123,35 +124,35 @@ msgid ""
 "for details.\n"
 msgstr ""
 
-#: src/main.c:783
+#: src/main.c:816
 msgid ""
 "seekey: input waits for login1 to verify an active, unlocked local session\n"
 msgstr ""
 
-#: src/main.c:919
+#: src/main.c:950
 #, c-format
 msgid "seekey: config file not found: %s\n"
 msgstr ""
 
-#: src/main.c:977
+#: src/main.c:1008
 #, c-format
 msgid "Wrote config to %s\n"
 msgstr ""
 
-#: src/main.c:1002
+#: src/main.c:1033
 msgid "seekey: no config file to validate\n"
 msgstr ""
 
-#: src/main.c:1010
+#: src/main.c:1041
 #, c-format
 msgid "Config OK: %s\n"
 msgstr ""
 
-#: src/main.c:1038
+#: src/main.c:1069
 msgid "seekey: overlay is already running\n"
 msgstr ""
 
-#: src/main.c:1051
+#: src/main.c:1082
 msgid ""
 "seekey: a configuration preview is active; close the menu before starting "
 "the overlay\n"
@@ -317,79 +318,96 @@ msgstr ""
 msgid "Exchange bubble fill and edge without changing stored colors."
 msgstr ""
 
+#: src/privacy_settings.c:64
+#, c-format
+msgid "Cannot verify the overlay process: %s"
+msgstr ""
+
 #: src/privacy_settings.c:82
-msgid "The overlay is not ready to confirm privacy."
+msgid "The overlay process is no longer verifiable."
 msgstr ""
 
-#: src/privacy_settings.c:88
-msgid "This overlay cannot confirm its typing privacy mode."
+#: src/privacy_settings.c:112
+msgid "Cannot verify a local session bus in the overlay's PID namespace."
 msgstr ""
 
-#: src/privacy_settings.c:105
-msgid "The overlay did not acknowledge the requested privacy mode."
+#: src/privacy_settings.c:140
+msgid "The session bus owner is not the expected overlay process."
 msgstr ""
 
-#: src/privacy_settings.c:113
+#: src/privacy_settings.c:158
 msgid "The running overlay changed during confirmation."
 msgstr ""
 
-#: src/privacy_settings.c:122
+#: src/privacy_settings.c:211
+msgid "The overlay is not ready to confirm privacy."
+msgstr ""
+
+#: src/privacy_settings.c:217
+msgid "This overlay cannot confirm its typing privacy mode."
+msgstr ""
+
+#: src/privacy_settings.c:236
+msgid "The overlay did not acknowledge the requested privacy mode."
+msgstr ""
+
+#: src/privacy_settings.c:246
 msgid "Restart the overlay to relax privacy."
 msgstr ""
 
-#: src/privacy_settings.c:130
+#: src/privacy_settings.c:254
 msgid "No running overlay to update."
 msgstr ""
 
-#: src/privacy_settings.c:133
+#: src/privacy_settings.c:260
 msgid "Live typing: masked."
 msgstr ""
 
-#: src/privacy_settings.c:135
+#: src/privacy_settings.c:262
 msgid "Live typing: off."
 msgstr ""
 
-#: src/privacy_settings.c:135
+#: src/privacy_settings.c:262
 msgid "Live typing: off. Restart to relax privacy."
 msgstr ""
 
-#: src/privacy_settings.c:139
+#: src/privacy_settings.c:266
 msgid "Live privacy unconfirmed. Restart the overlay."
 msgstr ""
 
-#: src/privacy_settings.c:154
+#: src/privacy_settings.c:281
 msgid "Config path is too long."
 msgstr ""
 
-#: src/privacy_settings.c:161
+#: src/privacy_settings.c:291
 #, c-format
 msgid "Saved. %s"
 msgstr ""
 
-#: src/privacy_settings.c:166
+#: src/privacy_settings.c:296
 #, c-format
 msgid "Not saved. %s %s"
 msgstr ""
 
-#: src/privacy_settings.c:174
+#: src/privacy_settings.c:309
 #, c-format
 msgid "Config file not found: %s. Save it before starting."
 msgstr ""
 
-#: src/privacy_settings.c:180
+#: src/privacy_settings.c:315
 msgid "Seekey executable not found."
 msgstr ""
 
-#: src/privacy_settings.c:227
+#: src/privacy_settings.c:369
 msgid "Overlay privacy unconfirmed; restart it. "
 msgstr ""
 
-#: src/privacy_settings.c:236
+#: src/privacy_settings.c:380
 msgid ""
 "No mapped overlay confirmed startup. Check the session and configuration."
 msgstr ""
 
-#: src/privacy_settings.c:246
+#: src/privacy_settings.c:390
 msgid "No overlay on the session bus."
 msgstr ""
 

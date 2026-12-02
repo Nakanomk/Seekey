@@ -6,6 +6,7 @@
 # An explicit --config file must exist to run, print or validate. A new path can be
 # created by --init-config or by saving in an editor. To check this example:
 # ./seekey --config seekey.ini.example --validate-config
+# Use a regular, singly linked INI file; not a symlink or a hard-link alias.
 #
 # Comments belong on their own lines starting with #.
 
@@ -30,15 +31,15 @@ duration-ms=1200
 typing-idle-ms=650
 
 # Typed-text privacy mode:
-#   full   show and group typed characters normally
+#   full   show characters; long groups continue in a new bubble after 256 bytes
 #   masked show one fixed <Some Characters> label without revealing length
-#   off    hide ordinary typed characters; shortcuts and non-text keys remain
-# This also filters character-producing AltGr/ambiguous Ctrl+Alt and ISO/numpad
-# characters from debug output and cat highlights. It cannot detect a password field.
+#   off    hide character-capable keys, including the letter in Ctrl+A
+# Without the compositor's keymap even a physical Ctrl/Alt/Super is not proof of a shortcut.
+# Non-text actions (e.g. Ctrl+F2) remain visible. This also applies to debug and cat highlights.
 # Stop the overlay if no activity may be visible. Editors can tighten privacy live;
 # saving to disk is not confirmation from the overlay. Relaxing requires a restart.
-# Reading requires both device access and an active, unlocked local login1 session
-# of the same user on the device's seat. An unreported lock cannot be detected.
+# Reading requires both device access and login1 attestation of the capture process's own
+# active, unlocked local session on the device's seat. An unreported lock cannot be detected.
 typing-display=full
 
 # Fade animation length when disappear=fade. Set to 0 to skip the fade.

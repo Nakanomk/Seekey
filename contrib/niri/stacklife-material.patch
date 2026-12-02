@@ -201,7 +201,7 @@
 +            // Do not substitute the configured layer-wide (possibly xray) background effect.
 +            if !should_block_out && alpha > 0. {
 +                let flat = Shaders::get(ctx.renderer).stacklife.is_none();
-+                stacklife.render(ns, location, alpha, flat, |elem| {
++                stacklife.render(ns, ctx.target, location, alpha, flat, |elem| {
 +                    push(elem.into());
 +                });
 +            }
@@ -228,7 +228,15 @@
              #[cfg(test)]
              single_pixel_buffer_state,
  
-@@ -2897,32 +2899,18 @@
+@@ -2642,6 +2644,7 @@
+         let config = self.config.borrow();
+         let data = Arc::new(ClientState {
+             compositor_state: Default::default(),
++            stacklife_budget: Default::default(),
+             can_view_decoration_globals: config.prefer_no_csd,
+             primary_selection_disabled: config.clipboard.disable_primary,
+             restricted,
+@@ -2897,32 +2900,18 @@
          Output::from_resource(wl_output).filter(|output| self.output_exists(output))
      }
  
@@ -273,7 +281,7 @@
          self.display_handle.disable_global::<State>(global.clone());
          self.event_loop
              .insert_source(
-@@ -2936,6 +2924,32 @@
+@@ -2936,6 +2925,32 @@
                  },
              )
              .unwrap();
@@ -306,6 +314,14 @@
  
          match mem::take(&mut self.lock_state) {
              LockState::Locking(confirmation) => {
+@@ -6468,6 +6483,7 @@
+ pub struct ClientState {
+     pub compositor_state: CompositorClientState,
++    pub(crate) stacklife_budget: std::sync::OnceLock<Arc<crate::render_helpers::framebuffer_effect::stacklife::Account>>,
+     pub can_view_decoration_globals: bool,
+     pub primary_selection_disabled: bool,
+     /// Whether this client is denied from the restricted protocols such as security-context.
+     pub restricted: bool,
 --- a/src/protocols/mod.rs
 +++ b/src/protocols/mod.rs
 @@ -4,6 +4,7 @@
@@ -401,16 +417,24 @@
              let output_rect = Rectangle::from_size(frame.output_size());
              let transform = frame.transformation();
  
-@@ -213,6 +222,8 @@
+@@ -213,6 +222,16 @@
              let size = transform.transform_size(size);
  
              let size = size.to_logical(1).to_buffer(1, Transform::Normal);
 +            let full = size;
++            if let Some(material) = &self.stacklife {
++                let mut private = cache
++                    .get_or_insert::<RefCell<stacklife::Cache>, _>(Default::default)
++                    .borrow_mut();
++                if !material.prepare_capture(full, &mut private, &mut inner.framebuffer) {
++                    return Ok(()); // intermediate is cleared: draw the flat fill, never a stale donor.
++                }
++            }
 +            let size = self.stacklife.as_ref().map_or(size, |m| m.first_size(full));
  
              // Recreate framebuffer if needed.
              if inner
-@@ -227,7 +238,11 @@
+@@ -227,7 +246,11 @@
              } else {
                  trace!("creating framebuffer texture sized {} × {}", size.w, size.h);
                  let renderer = guard.as_mut();
@@ -423,7 +447,7 @@
                  inner.framebuffer.insert(texture)
              };
  
-@@ -297,6 +312,17 @@
+@@ -297,6 +320,17 @@
                  }
              })??;
  
@@ -441,7 +465,7 @@
              // If blur is off, use the unblurred texture.
              if self.blur_options.is_none() {
                  inner.intermediate = Some(framebuffer.clone());
-@@ -315,7 +341,14 @@
+@@ -315,7 +349,14 @@
              }
  
              Ok(())
@@ -457,20 +481,23 @@
      }
  
      fn draw(
-@@ -327,6 +360,12 @@
+@@ -327,6 +368,15 @@
          _opaque_regions: &[Rectangle<i32, Physical>],
          cache: Option<&UserDataMap>,
      ) -> Result<(), GlesError> {
 +        if let Some(material) = &self.stacklife {
 +            let cached = cache.and_then(|cache| cache.get::<RefCell<Inner>>());
-+            if material.flat || cached.is_none_or(|inner| inner.borrow().intermediate.is_none()) {
++            let compatible = cache.and_then(|c| c.get::<RefCell<stacklife::Cache>>())
++                .is_some_and(|c| material.matches_cache(&c.borrow()));
++            if material.flat || !compatible ||
++                cached.is_none_or(|inner| inner.borrow().intermediate.is_none()) {
 +                return material.draw_flat(frame, src, dst, damage);
 +            }
 +        }
          let Some(cache) = cache else {
              return Ok(());
          };
-@@ -387,6 +426,13 @@
+@@ -387,6 +437,13 @@
              src_loc + clamp_offset.to_f64().upscale(dst_to_src).to_logical(1.),
              clamped_dst.size.to_f64().upscale(dst_to_src).to_logical(1.),
          );

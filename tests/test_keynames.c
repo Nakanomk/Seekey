@@ -80,21 +80,15 @@ static void test_private_typing_detection_for_bongo(void)
     SeekeyConfig c;
     seekey_config_set_defaults(&c);
 
-    TEST_ASSERT_FALSE(seekey_key_is_private_typing(&c, KEY_E, SEEKEY_MOD_ALTGR));
+    TEST_ASSERT_FALSE(seekey_key_is_private_typing(&c, KEY_E));
     const char *modes[] = { "masked", "off" };
     for (guint i = 0; i < G_N_ELEMENTS(modes); i++) {
         g_strlcpy(c.typing_display, modes[i], sizeof(c.typing_display));
-        TEST_ASSERT_TRUE(seekey_key_is_private_typing(&c, KEY_A, 0));
-        TEST_ASSERT_TRUE(seekey_key_is_private_typing(&c, KEY_SPACE, SEEKEY_MOD_SHIFT));
-        TEST_ASSERT_TRUE(seekey_key_is_private_typing(&c, KEY_E, SEEKEY_MOD_ALTGR));
-        TEST_ASSERT_TRUE(seekey_key_is_private_typing(&c, KEY_YEN, SEEKEY_MOD_ALTGR | SEEKEY_MOD_SHIFT));
-        TEST_ASSERT_TRUE(seekey_key_is_private_typing(&c, KEY_KPJPCOMMA, SEEKEY_MOD_ALTGR | SEEKEY_MOD_CTRL));
-        TEST_ASSERT_TRUE(seekey_key_is_private_typing(&c, KEY_RO, SEEKEY_MOD_CTRL | SEEKEY_MOD_ALT));
-        TEST_ASSERT_FALSE(seekey_key_is_private_typing(&c, KEY_A, SEEKEY_MOD_CTRL));
-        TEST_ASSERT_FALSE(seekey_key_is_private_typing(&c, KEY_A, SEEKEY_MOD_ALT));
-        TEST_ASSERT_FALSE(seekey_key_is_private_typing(&c, KEY_A, SEEKEY_MOD_SUPER | SEEKEY_MOD_ALTGR));
-        TEST_ASSERT_FALSE(seekey_key_is_private_typing(&c, KEY_UP, SEEKEY_MOD_ALTGR));
-        TEST_ASSERT_FALSE(seekey_key_is_private_typing(&c, KEY_LEFTSHIFT, 0));
+        const guint characters[] = {KEY_A, KEY_SPACE, KEY_E, KEY_YEN, KEY_KPJPCOMMA, KEY_RO};
+        for (guint k = 0; k < G_N_ELEMENTS(characters); k++)
+            TEST_ASSERT_TRUE(seekey_key_is_private_typing(&c, characters[k]));
+        TEST_ASSERT_FALSE(seekey_key_is_private_typing(&c, KEY_UP));
+        TEST_ASSERT_FALSE(seekey_key_is_private_typing(&c, KEY_LEFTSHIFT));
     }
 }
 

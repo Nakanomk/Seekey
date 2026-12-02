@@ -707,6 +707,33 @@ static void test_parse_args_rejects_unknown_theme(void)
     g_clear_error(&err);
 }
 
+static void test_linked_config_is_not_imported_or_replaced(void)
+{
+    const char data[] = "[other]\nkept=only in original\n";
+    g_autofree char *file = test_write_file("original.ini", data);
+    g_autofree char *dest = g_strconcat(file, ".project", NULL);
+    SeekeyConfig config;
+    seekey_config_set_defaults(&config);
+    g_strlcpy(config.config_path, dest, sizeof(config.config_path));
+    for (unsigned i = 0; i < 3; i++) {
+        int rc = i == 0 ? symlink(file, dest) : i == 1 ? link(file, dest) : symlink("missing.ini", dest);
+        TEST_ASSERT_EQUAL_INT(0, rc);
+        TEST_ASSERT_FALSE(seekey_config_load(&config, NULL));
+        TEST_ASSERT_FALSE(seekey_config_init(&config, TRUE, NULL));
+        if (i != 1) TEST_ASSERT_TRUE(g_file_test(dest, G_FILE_TEST_IS_SYMLINK));
+        else {
+            struct stat a, b;
+            TEST_ASSERT_EQUAL_INT(0, stat(file, &a));
+            TEST_ASSERT_EQUAL_INT(0, stat(dest, &b));
+            TEST_ASSERT_TRUE(a.st_ino == b.st_ino && a.st_dev == b.st_dev);
+        }
+        TEST_ASSERT_EQUAL_INT(0, unlink(dest));
+    }
+    g_autofree char *original = NULL;
+    TEST_ASSERT_TRUE(g_file_get_contents(file, &original, NULL, NULL));
+    TEST_ASSERT_EQUAL_STRING(data, original);
+}
+
 static void test_save_preserves_comments_unknown_keys_and_matugen(void)
 {
     char *mpath = test_write_file("save-colors.json", MATUGEN_SAMPLE);
@@ -1811,6 +1838,7 @@ int run_config_tests(void)
     RUN_TEST(test_load_icons_section);
     RUN_TEST(test_load_rejects_too_many_icons);
     RUN_TEST(test_parse_args_rejects_unknown_theme);
+    RUN_TEST(test_linked_config_is_not_imported_or_replaced);
     RUN_TEST(test_save_preserves_comments_unknown_keys_and_matugen);
     RUN_TEST(test_save_removes_stale_icon_overrides);
     RUN_TEST(test_save_migrates_legacy_window_size_keys);

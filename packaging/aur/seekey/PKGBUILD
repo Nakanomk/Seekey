@@ -2,7 +2,7 @@
 
 pkgname=seekey
 pkgver=0.3.2
-pkgrel=1
+pkgrel=2
 pkgdesc='Wayland keyboard visualizer with floating key bubbles'
 arch=('x86_64')
 url='https://github.com/Nakanomk/Seekey'
@@ -31,12 +31,8 @@ optdepends=(
   'fuzzel: native settings menu for --config-gui (a built-in GTK menu is used without it)'
 )
 install=seekey.install
-source=(
-  "$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz"
-  '70-seekey-input.rules'
-)
-sha256sums=('16acfc903f5c534d04e23841b9852562e72bbcf69231f31c620a6af986a05c78'
-            'b570a8b92fc07b934e8aff5bf723a7e07e4494ab01c11ce87fa7b67c3f5ec4d1')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('16acfc903f5c534d04e23841b9852562e72bbcf69231f31c620a6af986a05c78')
 
 build() {
   make -C "Seekey-$pkgver" PREFIX=/usr
@@ -52,6 +48,4 @@ package() {
 
   install -Dm644 "Seekey-$pkgver/LICENSE" \
     "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
-  install -Dm644 70-seekey-input.rules \
-    "$pkgdir/usr/lib/udev/rules.d/70-seekey-input.rules"
 }

@@ -7,8 +7,8 @@
 #   2. Build seekey with `make`.
 #   3. Install the binary to ~/.local/bin (or /usr/local/bin with --system).
 #   4. Install the example config, desktop entry, and artwork license.
-#   5. Install a udev rule that grants the active local session access to
-#      /dev/input/event*; persistent `input` group access is opt-in fallback.
+#   5. Remove unmodified input rules from older installers unless --no-input
+#      is given. Never grant device access or change group membership.
 #
 # It does NOT install autostart entries; see the wiki (Autostart page) for
 # compositor-specific startup instructions.
@@ -26,12 +26,10 @@ DATADIR=""
 APPLICATIONSDIR=""
 LOCALEDIR=""
 SYSTEM_INSTALL=false
-SETUP_INPUT=true
+MIGRATE_INPUT_RULES=true
 UNINSTALL=false
-FORCE=false
 DRY_RUN=false
 INSTALL_DEPS=true
-USE_INPUT_GROUP=false
 
 usage() {
     cat <<EOF
@@ -40,9 +38,7 @@ Usage: ./install.sh [OPTIONS]
 Options:
   --user            Install to \$HOME/.local (default)
   --system          Install to /usr/local (requires sudo)
-  --no-input        Skip input-device access setup
-  --input-group     Also grant persistent access through the input group
-  --force           Overwrite an existing Seekey udev rule
+  --no-input        Do not inspect or remove old Seekey input rules
   --uninstall       Reverse a previous install
   --dry-run         Print what would be done, do nothing
   --no-deps         Don't try to install build dependencies
@@ -52,8 +48,8 @@ After install:
   - Run 'seekey' to start
   - Run 'seekey --config-gui' to open graphical settings
   - Run 'seekey --config-tui' to edit settings
-  - Active local sessions get input access through a udev/logind ACL
-  - If that is unavailable, rerun with --input-group and log out/in
+  - Settings and synthetic previews do not need raw input access
+  - Live input requires independent OS access and an authorized login1 seat
 EOF
 }
 
@@ -61,9 +57,9 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --user)        PREFIX="${HOME}/.local"; SYSTEM_INSTALL=false ;;
         --system)      PREFIX="/usr/local"; SYSTEM_INSTALL=true ;;
-        --no-input)    SETUP_INPUT=false ;;
-        --input-group)   USE_INPUT_GROUP=true ;;
-        --force)       FORCE=true ;;
+        --no-input)    MIGRATE_INPUT_RULES=false ;;
+        --input-group) echo "--input-group was removed. Omit it; Seekey no longer grants device access. Use settings/preview without access, or consult your administrator for live input." >&2; exit 2 ;;
+        --force)       echo "--force was removed. Omit it; unmodified old rules are removed automatically. Review custom rules manually." >&2; exit 2 ;;
         --uninstall)   UNINSTALL=true ;;
         --dry-run)     DRY_RUN=true ;;
         --no-deps)     INSTALL_DEPS=false ;;
@@ -89,8 +85,6 @@ if $SYSTEM_INSTALL; then
     fi
     INSTALL_CMD=("${ROOT_CMD[@]}")
 fi
-CURRENT_USER="${SUDO_USER:-${USER:-$(id -un)}}"
-RUNNING_USER="$(id -un)"
 UDEV_RULE_PATH="/etc/udev/rules.d/70-seekey-input.rules"
 LEGACY_UDEV_RULE_PATH="/etc/udev/rules.d/99-seekey.rules"
 
@@ -111,7 +105,7 @@ run() {
 
 require_root_tool() {
     if (( EUID != 0 )) && ! $DRY_RUN && ! command -v sudo >/dev/null 2>&1; then
-        die "sudo is required for system package, udev, or group changes"
+        die "sudo is required to install dependencies or remove an unmodified old Seekey rule"
     fi
 }
 
@@ -272,7 +266,9 @@ print_compositor_hints() {
 do_uninstall() {
     log "Uninstalling seekey from ${PREFIX}"
     run "${INSTALL_CMD[@]}" rm -f "${BINDIR}/seekey"
-    run "${INSTALL_CMD[@]}" rm -rf "${DATADIR}"
+    if [[ ! -L "${DATADIR}" ]]; then
+        run "${INSTALL_CMD[@]}" rm -f "${DATADIR}/seekey.ini.example"
+    fi
     run "${INSTALL_CMD[@]}" rm -f "${APPLICATIONSDIR}/dev.seekey.desktop"
     run "${INSTALL_CMD[@]}" rm -f \
         "${PREFIX}/share/licenses/seekey/bongocat-LICENSE-MIT"
@@ -281,114 +277,39 @@ do_uninstall() {
         [[ -f "${mo}" ]] || continue
         run "${INSTALL_CMD[@]}" rm -f "${mo}"
     done
-    if $SETUP_INPUT; then
-        remove_udev_rules
-    fi
     ok "Uninstalled binary and data files"
     ok "Note: input group membership and your config were left untouched"
     exit 0
 }
 
-# ---------- Input-device access ----------------------------------------
+# ---------- Migration from installers that granted raw input access -----
 
-is_seekey_udev_rule() {
-    local path="$1"
-    [[ -f "${path}" ]] && grep -q '^# [Ss]eekey:' "${path}"
-}
-
-reload_input_udev_rules() {
-    run "${ROOT_CMD[@]}" udevadm control --reload-rules
-    run "${ROOT_CMD[@]}" udevadm trigger --subsystem-match=input
-}
-
-remove_udev_rules() {
-    local removed=false rule_path
-    for rule_path in "${UDEV_RULE_PATH}" "${LEGACY_UDEV_RULE_PATH}"; do
-        if ! is_seekey_udev_rule "${rule_path}"; then
+remove_legacy_input_rules() {
+    local rule_path digest removed=false
+    for rule_path in "$UDEV_RULE_PATH" "$LEGACY_UDEV_RULE_PATH"; do
+        [[ -L "$rule_path" || -e "$rule_path" ]] || continue
+        if [[ -L /etc/udev || -L /etc/udev/rules.d || -L "$rule_path" ||
+              ! -f "$rule_path" ]] || ! digest=$(sha256sum < "$rule_path"); then
+            warn "Leaving ${rule_path} untouched; review its input policy manually."
             continue
         fi
-        require_root_tool
-        log "Removing Seekey udev rule ${rule_path}"
-        run "${ROOT_CMD[@]}" rm -f "${rule_path}"
-        removed=true
+        # Exact installed bytes, including the trailing newline. In order:
+        # 9f47a6a (uaccess), 06db20f (0640 group), 8c8f867 (0660 group).
+        case "${rule_path##*/}:${digest%% *}" in
+            70-seekey-input.rules:b570a8b92fc07b934e8aff5bf723a7e07e4494ab01c11ce87fa7b67c3f5ec4d1|\
+            99-seekey.rules:f72e752f011a33feac52453049c5210a59f832975601acf9d6ab10fc2a13d343|\
+            99-seekey.rules:24a7b266eb55485947b47577cbe0cfa2a3e6470b120bc53585770f609265981b)
+                require_root_tool
+                log "Removing unmodified old Seekey rule ${rule_path}"
+                run "${ROOT_CMD[@]}" rm -- "$rule_path"
+                removed=true ;;
+            *)  warn "Leaving modified or unknown ${rule_path} untouched; review it manually." ;;
+        esac
     done
     if $removed; then
-        reload_input_udev_rules
+        warn "Rule removal does not clear existing device ACLs or close other programs' open handles."
+        warn "After removing all old Seekey rules (including packaged copies), reboot to clear that access. Independent system policy and group memberships still apply."
     fi
-}
-
-install_udev_rule() {
-    require_root_tool
-    local source_path="${SCRIPT_DIR}/data/70-seekey-input.rules"
-    [[ -f "${source_path}" ]] || die "Missing udev rule: ${source_path}"
-
-    if is_seekey_udev_rule "${LEGACY_UDEV_RULE_PATH}"; then
-        log "Removing legacy udev rule ${LEGACY_UDEV_RULE_PATH}"
-        run "${ROOT_CMD[@]}" rm -f "${LEGACY_UDEV_RULE_PATH}"
-    fi
-
-    if [[ -f "${UDEV_RULE_PATH}" ]] && ! $FORCE; then
-        log "udev rule already present at ${UDEV_RULE_PATH} (use --force to overwrite)"
-    else
-        log "Installing active-session udev rule to ${UDEV_RULE_PATH}"
-        run "${ROOT_CMD[@]}" install -Dm644 "${source_path}" "${UDEV_RULE_PATH}"
-    fi
-    reload_input_udev_rules
-}
-
-user_can_read_input_event() {
-    local path="$1"
-    if [[ "${RUNNING_USER}" == "${CURRENT_USER}" ]]; then
-        [[ -r "${path}" ]]
-    elif command -v runuser >/dev/null 2>&1; then
-        runuser -u "${CURRENT_USER}" -- test -r "${path}"
-    elif command -v sudo >/dev/null 2>&1; then
-        sudo -u "${CURRENT_USER}" test -r "${path}"
-    else
-        return 1
-    fi
-}
-
-input_events_are_readable() {
-    local found=false path
-    for path in /dev/input/event*; do
-        [[ -e "${path}" ]] || continue
-        found=true
-        user_can_read_input_event "${path}" || return 1
-    done
-    $found
-}
-
-setup_input_group() {
-    require_root_tool
-    if ! getent group input >/dev/null; then
-        log "Creating 'input' group"
-        run "${ROOT_CMD[@]}" groupadd input
-    fi
-    if id -nG "${CURRENT_USER}" 2>/dev/null | tr ' ' '\n' | grep -qx input; then
-        ok "User ${CURRENT_USER} is already in the 'input' group"
-    else
-        log "Adding ${CURRENT_USER} to the 'input' group"
-        run "${ROOT_CMD[@]}" usermod -aG input "${CURRENT_USER}"
-        warn "*** Log out and back in for the input group to take effect ***"
-    fi
-}
-
-setup_input_access() {
-    if $USE_INPUT_GROUP; then
-        setup_input_group
-        return
-    fi
-    if $DRY_RUN; then
-        log "Input access will use the active local session ACL"
-        return
-    fi
-    if input_events_are_readable; then
-        ok "Active local user can read input event devices"
-        return
-    fi
-    warn "Active-session input ACL is unavailable on this system."
-    warn "  Rerun with --input-group for the persistent group fallback."
 }
 
 # ---------- Build ------------------------------------------------------
@@ -438,6 +359,12 @@ install_files() {
 
 # ---------- Main -------------------------------------------------------
 
+if $MIGRATE_INPUT_RULES; then
+    remove_legacy_input_rules
+else
+    log "Skipping legacy input rule migration (--no-input); review old grants separately."
+fi
+
 if $UNINSTALL; then
     do_uninstall
 fi
@@ -455,11 +382,6 @@ echo
 build_seekey
 install_files
 
-if $SETUP_INPUT; then
-    install_udev_rule
-    setup_input_access
-fi
-
 print_compositor_hints
 
 echo
@@ -467,6 +389,8 @@ ok "Done."
 echo "  Run:    ${BINDIR}/seekey"
 echo "  GUI:    ${BINDIR}/seekey --config-gui"
 echo "  TUI:    ${BINDIR}/seekey --config-tui"
+echo "  Settings and synthetic previews work without raw input access."
+echo "  Live input requires independent OS device access and an authorized login1 seat."
 if ! command -v fuzzel >/dev/null 2>&1; then
     warn "fuzzel is not installed. The settings menu (--config-gui) will use"
     warn "  the built-in fallback menu; install fuzzel for a native, themed"

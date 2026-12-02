@@ -2,10 +2,13 @@
 #include "seekey.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <json-glib/json-glib.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 /* ------------------------------------------------------------------ */
 /* Theme presets                                                       */
@@ -615,25 +618,57 @@ static gboolean keyfile_get_string_value(GKeyFile *key_file, const char *group,
   return *error == NULL;
 }
 
+/* Inspect and parse the same opened object. A project entry must not import
+ * another file's comments, unknown keys or settings via a link. */
+static gboolean read_ini_at(int dirfd, const char *path, GKeyFile *ini,
+                            GKeyFileFlags flags, gboolean *found, GError **error) {
+  int fd = openat(dirfd, path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+  *found = fd >= 0;
+  if (fd < 0) {
+    if (errno == ENOENT) return TRUE;
+    int reason = errno;
+    g_set_error(error, G_FILE_ERROR, g_file_error_from_errno(reason),
+                "Cannot open config %s: %s", path, g_strerror(reason));
+    return FALSE;
+  }
+  g_autoptr(GIOChannel) channel = g_io_channel_unix_new(fd);
+  g_io_channel_set_close_on_unref(channel, TRUE);
+  struct stat st;
+  if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode) || st.st_nlink != 1) {
+    g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                "Config must be a regular file with no other links: %s", path);
+    return FALSE;
+  }
+  g_io_channel_set_encoding(channel, NULL, NULL);
+  g_autofree char *contents = NULL;
+  gsize length;
+  return g_io_channel_read_to_end(channel, &contents, &length, error) == G_IO_STATUS_NORMAL &&
+         g_key_file_load_from_data(ini, contents, length, flags, error);
+}
+
+char *seekey_config_read_typing_mode(const char *path, GError **error) {
+  g_autoptr(GKeyFile) ini = g_key_file_new();
+  gboolean found;
+  if (!read_ini_at(AT_FDCWD, path, ini, G_KEY_FILE_NONE, &found, error) || !found ||
+      !g_key_file_has_key(ini, "general", "typing-display", NULL))
+    return NULL;
+  return g_key_file_get_string(ini, "general", "typing-display", error);
+}
+
 static gboolean seekey_config_load_impl(SeekeyConfig *config, GError **error) {
   if (config->config_path[0] == '\0') {
     return seekey_config_resolve_matugen(config, error);
   }
-  if (!g_file_test(config->config_path, G_FILE_TEST_EXISTS)) {
-    return seekey_config_resolve_matugen(config, error);
-  }
-  if (!g_file_test(config->config_path, G_FILE_TEST_IS_REGULAR)) {
-    g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
-                "config path is not a regular file: %s",
-                config->config_path);
-    return FALSE;
-  }
-
   GKeyFile *key_file = g_key_file_new();
-  if (!g_key_file_load_from_file(key_file, config->config_path, G_KEY_FILE_NONE,
-                                 error)) {
+  gboolean found;
+  if (!read_ini_at(AT_FDCWD, config->config_path, key_file, G_KEY_FILE_NONE,
+                   &found, error)) {
     g_key_file_unref(key_file);
     return FALSE;
+  }
+  if (!found) {
+    g_key_file_unref(key_file);
+    return seekey_config_resolve_matugen(config, error);
   }
 
   /* Apply theme first so individual [style] keys can override it. */
@@ -1236,23 +1271,26 @@ gboolean seekey_config_save(const SeekeyConfig *config, GError **error) {
 
   char *raw_style_values[G_N_ELEMENTS(STYLE_THEME_KEYS)] = {0};
   char *raw_theme = NULL;
-  GKeyFile *key_file = g_key_file_new();
-  gboolean existing_file =
-      g_file_test(config->config_path, G_FILE_TEST_EXISTS);
-  if (existing_file &&
-      !g_file_test(config->config_path, G_FILE_TEST_IS_REGULAR)) {
-    g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
-                "config path is not a regular file: %s",
-                config->config_path);
-    g_key_file_unref(key_file);
+  g_autoptr(GKeyFile) key_file = g_key_file_new();
+  g_autofree char *dir = g_path_get_dirname(config->config_path);
+  g_autofree char *name = g_path_get_basename(config->config_path);
+  if (g_mkdir_with_parents(dir, 0700) < 0) {
+    int reason = errno;
+    g_set_error(error, G_FILE_ERROR, g_file_error_from_errno(reason),
+                "Cannot create config directory %s: %s", dir, g_strerror(reason));
     return FALSE;
   }
-  if (existing_file &&
-      !g_key_file_load_from_file(key_file, config->config_path,
-                                 G_KEY_FILE_KEEP_COMMENTS |
-                                     G_KEY_FILE_KEEP_TRANSLATIONS,
-                                 error)) {
-    g_key_file_unref(key_file);
+  int parent = open(dir, O_DIRECTORY | O_PATH | O_CLOEXEC);
+  if (parent < 0) {
+    int reason = errno;
+    g_set_error(error, G_FILE_ERROR, g_file_error_from_errno(reason),
+                "Cannot open config directory %s: %s", dir, g_strerror(reason));
+    return FALSE;
+  }
+  gboolean found;
+  if (!read_ini_at(parent, name, key_file,
+                   G_KEY_FILE_KEEP_COMMENTS | G_KEY_FILE_KEEP_TRANSLATIONS, &found, error)) {
+    close(parent);
     return FALSE;
   }
   for (gsize i = 0; i < G_N_ELEMENTS(STYLE_THEME_KEYS); i++) {
@@ -1275,25 +1313,13 @@ gboolean seekey_config_save(const SeekeyConfig *config, GError **error) {
   g_free(raw_theme);
 
   gsize length = 0;
-  char *data = g_key_file_to_data(key_file, &length, error);
-  g_key_file_unref(key_file);
-  if (data == NULL) {
-    return FALSE;
-  }
-
-  char *dir = g_path_get_dirname(config->config_path);
-  if (dir != NULL && strlen(dir) > 0 && g_mkdir_with_parents(dir, 0755) != 0) {
-    g_set_error(error, G_FILE_ERROR, g_file_error_from_errno(errno),
-                "Failed to create %s: %s", dir, g_strerror(errno));
-    g_free(dir);
-    g_free(data);
-    return FALSE;
-  }
-  g_free(dir);
-
-  gboolean ok =
-      g_file_set_contents(config->config_path, data, (gssize)length, error);
-  g_free(data);
+  g_autofree char *data = g_key_file_to_data(key_file, &length, error);
+  /* Keep the directory pinned across both the preservation read and the
+   * atomic rename, even if its pathname changes while the editor saves. */
+  g_autofree char *dest = g_strdup_printf("/proc/self/fd/%d/%s", parent, name);
+  gboolean ok = data && g_file_set_contents_full(dest, data, (gssize)length,
+                                                  G_FILE_SET_CONTENTS_CONSISTENT, 0600, error);
+  close(parent);
   return ok;
 }
 

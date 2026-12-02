@@ -1,7 +1,8 @@
 //! Seekey's private StackLife receiver. The framebuffer-effect element's *geometry* is also
 //! Smithay's donor damage dependency, so it includes the recording margin, not just the pill.
 
-use std::sync::Arc;
+use std::rc::Rc;
+use std::sync::{Arc, LazyLock};
 
 use arrayvec::ArrayVec;
 use glam::{Mat3, Vec2};
@@ -14,12 +15,24 @@ use smithay::backend::renderer::{
 };
 use smithay::utils::{Buffer, Logical, Physical, Point, Rectangle, Size, Transform};
 use wayland_server::protocol::wl_surface::WlSurface;
+use wayland_server::Resource as _;
 
 use super::FramebufferEffect;
 use crate::protocols::seekey_stacklife::{bubbles, Bubble};
 use crate::render_helpers::background_effect::{BackgroundEffectElement, RenderParams};
 use crate::render_helpers::damage::ExtraDamage;
 use crate::render_helpers::shaders::{mat3_uniform, Shaders};
+use crate::render_helpers::RenderTarget;
+
+#[path = "stacklife_budget.rs"]
+mod budget;
+pub(crate) use budget::Account;
+use budget::{Reservation, Scope};
+
+// Each target class pools *all* its outputs and clients, including repeated
+// screenshot/cast requests. Only counters are shared, never donor pixels.
+static TARGETS: LazyLock<[Arc<Account>; RenderTarget::COUNT]> =
+    LazyLock::new(|| std::array::from_fn(|_| Arc::new(Account::target())));
 
 type Rect = Rectangle<f64, Logical>;
 
@@ -47,6 +60,7 @@ pub struct StackLife(Arc<Scene>);
 
 #[derive(Debug)]
 struct Scene {
+    client: Option<Arc<Account>>,
     bubbles: Arc<[Bubble]>,
     groups: Vec<Group>,
     surface: Rect,
@@ -68,16 +82,17 @@ pub(super) struct Material {
     group: usize,
     pub(super) alpha: f32,
     pub(super) flat: bool,
+    scope: Option<Scope>,
 }
 
 impl StackLife {
     pub fn update(
         slot: &mut Option<Self>,
-        surface: &WlSurface,
+        wl_surface: &WlSurface,
         size: Size<f64, Logical>,
         scale: f64,
     ) {
-        let bubbles = bubbles(surface);
+        let bubbles = bubbles(wl_surface);
         if bubbles.is_empty() {
             *slot = None;
             return;
@@ -142,7 +157,12 @@ impl StackLife {
             Group { bounds, members, effect, material_damage }
         };
         let groups = bounds.into_iter().map(make_group).collect();
+        let client = wl_surface.client().and_then(|client| {
+            let data = client.get_data::<crate::niri::ClientState>()?;
+            Some(data.stacklife_budget.get_or_init(|| Arc::new(Account::client())).clone())
+        });
         *slot = Some(Self(Arc::new(Scene {
+            client,
             bubbles,
             groups,
             surface,
@@ -154,11 +174,15 @@ impl StackLife {
     pub fn render(
         &self,
         ns: Option<usize>,
+        target: RenderTarget,
         location: Point<f64, Logical>,
         alpha: f32,
         flat: bool,
         mut push: impl FnMut(BackgroundEffectElement),
     ) {
+        let scope = self.0.client.as_ref().map(|client| Scope {
+            client: client.clone(), target: TARGETS[target as usize].clone(),
+        });
         for (index, group) in self.0.groups.iter().enumerate() {
             let mut geometry = group.bounds;
             geometry.loc += location;
@@ -173,7 +197,8 @@ impl StackLife {
                 scene: self.0.clone(),
                 group: index,
                 alpha,
-                flat,
+                flat: flat || scope.is_none(),
+                scope: scope.clone(),
             });
             // Damage *above* capture: changing a tint, shape or fade still redraws the
             // capsule, but doesn't rerecord/refilter unchanged windows below that capsule.
@@ -255,9 +280,15 @@ struct MaskKey {
     crop: Rectangle<i32, Buffer>,
 }
 
+#[derive(Debug)]
+struct Mask {
+    texture: GlesTexture,
+    _memory: Reservation,
+}
+
 #[derive(Debug, Default)]
 struct Masks {
-    entries: Vec<Option<(MaskKey, GlesTexture)>>,
+    entries: Vec<Option<(MaskKey, Rc<Mask>)>>,
     members: u32,
 }
 
@@ -266,6 +297,7 @@ pub(super) struct Cache {
     pub(super) scratch: Vec<GlesTexture>,
     damage: Vec<Rectangle<i32, Physical>>,
     masks: Masks,
+    capture: Option<(Size<i32, Buffer>, Reservation)>,
 }
 
 impl Masks {
@@ -286,31 +318,64 @@ impl Masks {
         frame: &mut GlesFrame<'_, '_>,
         i: usize,
         key: MaskKey,
-    ) -> Result<&GlesTexture, GlesError> {
+        scope: &Scope,
+    ) -> Result<Option<&GlesTexture>, GlesError> {
         let cached = self.entries.get(i).and_then(Option::as_ref);
         if cached.is_none_or(|(k, _)| *k != key) {
+            // Retire a changed mask before reserving its replacement. Identical
+            // keys share both the texture and its charge until the last slot drops.
+            if let Some(slot) = self.entries.get_mut(i) { *slot = None; }
             let shared = self.entries.iter().flatten().find(|(k, _)| *k == key);
-            let texture = match shared {
-                Some((_, tex)) => tex.clone(),
-                None => super::stacklife_shadow::mask(
-                    frame.renderer().as_mut(),
-                    key.w as f32 * key.scale,
-                    key.h as f32 * key.scale,
-                    key.radius as f32 * key.scale,
-                    key.scale,
-                    key.crop,
-                )?,
+            let mask = if let Some((_, mask)) = shared {
+                mask.clone()
+            } else {
+                let pixels = (key.crop.size.w as u64).saturating_mul(key.crop.size.h as u64);
+                let dim = |v: i32| ((f64::from(v) + 20.) * f64::from(key.scale)).ceil() as u64;
+                let work = dim(key.w).saturating_mul(dim(key.h)).max(pixels);
+                // Include the temporary CPU A8 and an RGBA-sized driver allocation.
+                let Some(memory) = scope.reserve(pixels.saturating_mul(5), work) else {
+                    return Ok(None);
+                };
+                let texture = super::stacklife_shadow::mask(
+                    frame.renderer().as_mut(), key.w as f32 * key.scale,
+                    key.h as f32 * key.scale, key.radius as f32 * key.scale,
+                    key.scale, key.crop,
+                )?;
+                Rc::new(Mask { texture, _memory: memory })
             };
             if self.entries.len() <= i {
                 self.entries.resize_with(i + 1, || None);
             }
-            self.entries[i] = Some((key, texture));
+            self.entries[i] = Some((key, mask));
         }
-        Ok(&self.entries[i].as_ref().unwrap().1)
+        Ok(self.entries[i].as_ref().map(|(_, m)| &m.texture))
     }
 }
 
 impl Material {
+    pub(super) fn matches_cache(&self, cache: &Cache) -> bool {
+        self.scope.as_ref().is_some_and(|scope|
+            cache.capture.as_ref().is_some_and(|(_, r)| scope.same(&r.scope)))
+    }
+
+    pub(super) fn prepare_capture(&self, full: Size<i32, Buffer>, cache: &mut Cache,
+                                  framebuffer: &mut Option<GlesTexture>) -> bool {
+        let Some(scope) = &self.scope else { return false; };
+        if full.w <= 0 || full.h <= 0 { return false; }
+        let pixels = (full.w as u64) * (full.h as u64);
+        if self.matches_cache(cache) && cache.capture.as_ref().is_some_and(|(size, _)| *size == full) {
+            return scope.work(pixels);
+        }
+        *framebuffer = None;
+        cache.scratch.clear();
+        cache.masks = Masks::default();
+        cache.capture = None;
+        // level <= 16: donor, at most three reductions, two Gaussian passes,
+        // and one in-flight replacement. Each plane is at most full-size RGBA.
+        cache.capture = scope.reserve(pixels.saturating_mul(7 * 4), pixels).map(|r| (full, r));
+        cache.capture.is_some()
+    }
+
     pub(super) fn first_size(&self, full: Size<i32, Buffer>) -> Size<i32, Buffer> {
         recorded_size(full, self.scene.kernel.level.min(2.))
     }
@@ -440,8 +505,12 @@ impl Material {
                 scale: scale as f32,
                 crop: mask_crop,
             };
-            let mask = match cache.masks.get(frame, i, key) {
-                Ok(mask) => mask,
+            let mask = match cache.masks.get(frame, i, key, self.scope.as_ref().unwrap()) {
+                Ok(Some(mask)) => mask,
+                Ok(None) => {
+                    self.flat_pill(frame, b, crop, dst, clipped)?;
+                    continue;
+                }
                 Err(err) => {
                     report_failure(&err);
                     self.flat_pill(frame, b, crop, dst, clipped)?;
@@ -537,16 +606,24 @@ impl Material {
         };
         let scale = dst.size.to_f64() / crop.size;
         clip.loc -= crop.loc;
-        let clip = clip.to_physical_precise_round(scale);
+        let clip: Rectangle<i32, Physical> = clip.to_physical_precise_round(scale);
         let radius = f64::from(b.radius).min(p.size.w / 2.).min(p.size.h / 2.);
         let x = (p.loc.x - crop.loc.x) * scale.x;
         let mut rows = Vec::<Rectangle<i32, Physical>>::new();
+        // Budget fallback must not replace a refused mask with a CPU scanline
+        // raster. At most 32 solid bands per damage rect; small capsules stay exact.
+        let band = (clip.size.h.max(1) as u32).div_ceil(32) as i32;
         for d in damage {
             let Some(d) = d.intersection(clip) else {
                 continue;
             };
-            for y in d.loc.y..d.loc.y + d.size.h {
-                let local_y = (f64::from(y) + 0.5) / scale.y + crop.loc.y - p.loc.y;
+            let end = d.loc.y + d.size.h;
+            let mut top = d.loc.y;
+            while top < end {
+                let y = top;
+                top = top.saturating_add(band).min(end);
+                let h = top - y;
+                let local_y = (f64::from(y) + f64::from(h) * 0.5) / scale.y + crop.loc.y - p.loc.y;
                 let dy = (radius - local_y.min(p.size.h - local_y)).clamp(0., radius);
                 let inset = radius - (radius * radius - dy * dy).sqrt();
                 let left = ((x + inset * scale.x - 0.5).ceil() as i32).max(d.loc.x);
@@ -555,15 +632,38 @@ impl Material {
                 if right > left {
                     if let Some(last) = rows.last_mut() {
                         if last.loc.x == left && last.size.w == right - left && last.loc.y + last.size.h == y {
-                            last.size.h += 1;
+                            last.size.h += h;
                             continue;
                         }
                     }
-                    rows.push(Rectangle::new((left, y).into(), (right - left, 1).into()));
+                    rows.push(Rectangle::new((left, y).into(), (right - left, h).into()));
                 }
             }
         }
         frame.draw_solid(dst, &rows, [r * a, g * a, blue * a, a].into())
+    }
+}
+
+#[cfg(test)]
+mod capture_budget_tests {
+    use super::*;
+
+    #[test]
+    fn refused_resize_drops_old_capture_and_admits_small_receiver_again() {
+        let client = Arc::new(Account::client());
+        let material = Material {
+            scene: Arc::new(Scene { client: Some(client.clone()), bubbles: Arc::default(),
+                groups: Vec::new(), surface: Rect::default(), scale: 1., kernel: Kernel::new(1.) }),
+            group: 0, flat: false, alpha: 1.,
+            scope: Some(Scope { client, target: Arc::new(Account::target()) }),
+        };
+        let mut cache = Cache::default();
+        let mut fb = None;
+        assert!(material.prepare_capture((80, 32).into(), &mut cache, &mut fb));
+        assert!(material.matches_cache(&cache));
+        assert!(!material.prepare_capture((1024, 768).into(), &mut cache, &mut fb));
+        assert!(!material.matches_cache(&cache)); // draw must not reuse an older donor.
+        assert!(material.prepare_capture((80, 32).into(), &mut cache, &mut fb));
     }
 }
 

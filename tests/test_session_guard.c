@@ -93,7 +93,7 @@ static void method(GDBusConnection *bus, const char *sender, const char *path,
   if (g_str_equal(name, "GetSessionByPID")) {
     guint32 pid;
     g_variant_get(args, "(u)", &pid);
-    if (pid != (guint32)getpid())
+    if (pid != 0u) /* Resolve the sender, never a namespace-local PID. */
       f.bad_request = TRUE;
     ++f.probes;
     if (f.forbidden) {
@@ -187,8 +187,8 @@ static void setup_fixture(void) {
   start_service();
 }
 
-static void start_guard(void) {
-  f.guard = seekey_session_guard_new_fixture(f.address, ID, SEAT, changed, &f);
+static void start_guard(const char *id, const char *seat) {
+  f.guard = seekey_session_guard_new_fixture(f.address, id, seat, changed, &f);
   TEST_ASSERT_NULL(seekey_session_guard_get_seat(f.guard));
   TEST_ASSERT_EQUAL_UINT(0, f.grants);
 }
@@ -246,12 +246,13 @@ static void change_and_read(const char *key) {
 
 static void test_missing_session_then_only_verified_transitions(void) {
   setup_fixture();
-  f.exists = f.pid_session = FALSE;
-  start_guard();
+  f.pid_session = FALSE; /* The hinted active session exists, but isn't ours. */
+  start_guard(ID, SEAT);
   own_name(TRUE);
-  AWAIT(f.lookups == 1);
+  AWAIT(f.probes >= 2 || f.grants != 0);
+  TEST_ASSERT_EQUAL_UINT(0, f.lookups);
   TEST_ASSERT_EQUAL_UINT(0, f.grants);
-  f.exists = TRUE;
+  f.pid_session = TRUE;
   f.active = FALSE;
   emit(ROOT, MANAGER, "SessionNew", g_variant_new("(so)", ID, PATH));
   AWAIT(f.snapshots == 1);
@@ -286,18 +287,17 @@ static void test_missing_session_then_only_verified_transitions(void) {
   TEST_ASSERT_FALSE(f.bad_request || f.bad_callback);
 }
 
-static void test_fallback_rejects_ambiguous_or_incomplete_identity(void) {
+static void test_caller_requires_matching_session_and_seat(void) {
   setup_fixture();
   f.forbidden = TRUE;
-  start_guard();
+  start_guard(ID, SEAT);
   own_name(TRUE);
   AWAIT(f.probes == 1);
   f.forbidden = FALSE;
-  f.pid_session = FALSE;
   f.id = "other";
   emit(ROOT, MANAGER, "SessionNew", g_variant_new("(so)", ID, PATH));
   AWAIT(f.snapshots == 1);
-  TEST_ASSERT_EQUAL_UINT(1, f.lookups); /* No fallback on AccessDenied. */
+  TEST_ASSERT_EQUAL_UINT(0, f.lookups); /* AccessDenied never selects a named session. */
   f.id = ID;
   f.uid++;
   change_and_read("User");
@@ -320,7 +320,7 @@ static void test_fallback_rejects_ambiguous_or_incomplete_identity(void) {
 static void test_sleep_and_unlock_requests_require_fresh_properties(void) {
   setup_fixture();
   f.sleep = TRUE;
-  start_guard();
+  start_guard(NULL, NULL);
   own_name(TRUE);
   AWAIT(f.probes == 1);
   /* Round trip a property read before announcing wake: an already sleeping
@@ -345,7 +345,7 @@ static void test_sleep_and_unlock_requests_require_fresh_properties(void) {
 static void test_stale_snapshots_owner_loss_and_bus_recovery(void) {
   setup_fixture();
   f.hold = TRUE;
-  start_guard();
+  start_guard(NULL, NULL);
   own_name(TRUE);
   AWAIT(f.held != NULL);
   f.omit_lock = TRUE;
@@ -355,26 +355,56 @@ static void test_stale_snapshots_owner_loss_and_bus_recovery(void) {
   change_and_read("LockedHint");
   AWAIT(f.grants == 1);
   TEST_ASSERT_EQUAL_UINT(0, f.revokes);
+  /* A true hint from a stale read (before Lock) is not an acknowledgement. */
+  f.hold = f.locked = TRUE;
+  invalidate("LockedHint");
+  AWAIT(f.held != NULL && f.revokes == 1);
+  f.locked = FALSE;
+  guint reads = f.snapshots;
+  emit(PATH, SESSION, "Lock", NULL);
+  AWAIT(f.snapshots > reads);
+  answer_held();
+  change_and_read("Active");
   own_name(FALSE);
-  AWAIT(f.revokes == 1);
   /* The owner replacement must not select another session, even for our UID. */
   g_dbus_connection_close_sync(f.service, NULL, NULL);
   g_clear_object(&f.service);
   start_service();
   f.id = "other";
-  guint reads = f.snapshots;
+  reads = f.snapshots;
   own_name(TRUE);
+  AWAIT(f.snapshots > reads);
+  /* An Unlock on the wrong session must neither grant nor discharge the
+   * pinned session's lock when its identity is subsequently restored. */
+  reads = f.snapshots;
+  emit(PATH, SESSION, "Unlock", NULL);
   AWAIT(f.snapshots > reads);
   f.id = ID;
   change_and_read("Id");
+  f.hold = TRUE;
+  emit(PATH, SESSION, "Unlock", NULL);
+  AWAIT(f.held != NULL);
+  TEST_ASSERT_EQUAL_UINT(1, f.grants);
+  TEST_ASSERT_NULL(seekey_session_guard_get_seat(f.guard));
+  answer_held();
   AWAIT(f.grants == 2);
   TEST_ASSERT_EQUAL_UINT(1, f.revokes);
+  reads = f.snapshots;
+  emit(PATH, SESSION, "Lock", NULL);
+  AWAIT(f.revokes == 2 && f.snapshots > reads);
   stop_bus();
-  AWAIT(f.revokes == 2);
   g_clear_object(&f.service);
   start_bus(); /* Same private socket, new bus GUID and owner. */
   start_service();
   own_name(TRUE);
+  AWAIT(f.snapshots > reads + 1);
+  /* The replacement bus's initial false hint cannot release the lock. A
+   * witnessed true -> false transition on the new owner can. */
+  f.locked = TRUE;
+  change_and_read("LockedHint");
+  TEST_ASSERT_EQUAL_UINT(2, f.grants);
+  f.locked = FALSE;
+  change_and_read("LockedHint");
   AWAIT(f.grants == 3);
   /* Destroy while an allow reply is outstanding; no callback after free. */
   f.hold = TRUE;
@@ -393,7 +423,7 @@ int run_session_guard_tests(void) {
   UnityBegin("test_session_guard.c");
   RUN_TEST(test_missing_session_then_only_verified_transitions);
   cleanup_fixture();
-  RUN_TEST(test_fallback_rejects_ambiguous_or_incomplete_identity);
+  RUN_TEST(test_caller_requires_matching_session_and_seat);
   cleanup_fixture();
   RUN_TEST(test_sleep_and_unlock_requests_require_fresh_properties);
   cleanup_fixture();

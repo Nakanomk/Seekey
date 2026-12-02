@@ -35,5 +35,8 @@ jobs:
       - name: Test
         run: xvfb-run -a dbus-run-session -- make -B check
 
+      - name: Test isolated niri source preparation and installer
+        run: python3 -m unittest discover -s contrib/niri -p test_installer.py
+
       - name: Static analysis
         run: scan-build --status-bugs make -B seekey

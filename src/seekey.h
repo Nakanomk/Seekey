@@ -1,6 +1,6 @@
 #pragma once
 
-#define SEEKEY_VERSION "0.3.2"
+#define SEEKEY_VERSION "0.3.3"
 
 /* gettext package name and locale dir (overridable at build time) */
 #ifndef GETTEXT_PACKAGE
@@ -122,7 +122,7 @@ typedef struct {
     gboolean is_mouse;
     guint occurrences;
     gboolean private_typing;  /* No physical code, name or combo is retained. */
-    gboolean reset_display;   /* Device authorization lost; discard all prior output. */
+    gboolean reset_display;   /* Lost authorization or delivery history; discard prior output. */
 } KeyEventMessage;
 
 typedef void (*SeekeyKeyCallback)(const KeyEventMessage *event, gpointer user_data);
@@ -152,8 +152,7 @@ gboolean seekey_key_is_laptop_action(guint code);
 const char *seekey_key_text(guint code, gboolean shifted, gboolean caps_lock);
 const char *seekey_typing_display_text(const SeekeyConfig *config,
                                        const char *typed);
-gboolean seekey_key_is_private_typing(const SeekeyConfig *config,
-                                     guint code, guint modifier_mask);
+gboolean seekey_key_is_private_typing(const SeekeyConfig *config, guint code);
 const char *seekey_key_icon(guint code, const SeekeyConfig *config);
 const char *seekey_mouse_button_name(guint code);
 gboolean seekey_is_modifier(guint code);

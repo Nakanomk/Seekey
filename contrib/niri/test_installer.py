@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 
 import installer as inst
+import unpack
 
 
 class InstallerTest(unittest.TestCase):
@@ -20,6 +21,9 @@ class InstallerTest(unittest.TestCase):
         self.home = Path(tmp.name)/'home with spaces'
         self.home.mkdir()
         sandbox_env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+        # Isolate Cargo configuration while keeping the invoking user's installed toolchain.
+        sandbox_env.setdefault('RUSTUP_HOME', str(Path.home()/'.rustup'))
+        sandbox_env['CARGO_HOME'] = str(self.home/'cargo-home')
         sandbox_env.update(HOME=str(self.home), XDG_DATA_HOME=str(self.home/'data'), LC_ALL='C',
                            XDG_CONFIG_HOME=str(self.home/'config'), XDG_CACHE_HOME=str(self.home/'cache'))
         env = patch.dict(os.environ, sandbox_env, clear=True)
@@ -41,6 +45,10 @@ class InstallerTest(unittest.TestCase):
         self.layout.store(create=True)
         generation = self.layout.root/'generation-original'
         generation.mkdir()
+        for rel in self.layout.public.values():
+            fixture = generation/rel
+            fixture.parent.mkdir(parents=True, exist_ok=True)
+            fixture.touch()
         rev, sha = inst.output('bash', inst.PORT/'prepare.sh', '--pin').split()
         (generation/'build.json').write_text(json.dumps(dict(revision=rev, sha256=sha, version='26.4.0',
                                                             stock_file=[], stock='niri 26.04')))
@@ -88,22 +96,123 @@ class InstallerTest(unittest.TestCase):
             self.layout.plan(True)
         self.assertEqual(os.readlink(niri), '/unrelated/dangling')
 
+    def test_writable_store_ancestor_and_generation_are_refused(self):
+        generation = self.select_fixture()
+        binary = generation/'bin/niri'
+        for path in (self.layout.root, self.layout.root.parent, generation/'bin', binary):
+            with self.subTest(path=path):
+                mode = path.stat().st_mode & 0o777
+                try:
+                    path.chmod(mode | 0o020)
+                    with self.assertRaisesRegex(inst.Refuse, 'Unsafe'):
+                        if self.layout.store():
+                            self.layout.selected()
+                    self.assertEqual(os.readlink(self.layout.current), generation.name)
+                finally:
+                    path.chmod(mode)
+        alias = self.home/'store-alias'
+        alias.symlink_to(self.layout.root, target_is_directory=True)
+        with self.assertRaisesRegex(inst.Refuse, 'Unsafe'):
+            inst.trusted_dir(alias/'generation-original')
+
+    def test_build_cache_rejects_shared_or_unrecognized_outputs(self):
+        cache = self.home/'cache'/'target'
+        target = inst.cargo_target(cache)
+        self.assertEqual(inst.cargo_target(cache), target)
+        cache.chmod(0o770)
+        with self.assertRaisesRegex(inst.Refuse, 'Unsafe'):
+            inst.cargo_target(cache)
+        cache.chmod(0o700)
+        target.chmod(0o755)
+        with self.assertRaisesRegex(inst.Refuse, 'non-private'):
+            inst.cargo_target(cache)
+        target.chmod(0o700)
+        (target/'.seekey-target').unlink()
+        with self.assertRaisesRegex(inst.Refuse, 'Unrecognized'):
+            inst.cargo_target(cache)
+
+    def test_real_cargo_ignores_staging_ancestor_config(self):
+        crate = self.home/'stage'/'src'
+        (crate/'src').mkdir(parents=True)
+        (crate/'Cargo.toml').write_text('[package]\nname="niri"\nversion="1.0.0"\nedition="2021"\n')
+        (crate/'Cargo.lock').write_text('version = 3\n[[package]]\nname = "niri"\nversion = "1.0.0"\n')
+        (crate/'src/main.rs').write_text('fn main() { println!("isolated build"); }\n')
+        config = crate.parent/'.cargo'
+        config.mkdir()
+        (config/'config.toml').write_text('not valid TOML [')
+        target = inst.cargo_target(self.home/'target')
+        env = dict(os.environ, CARGO_TARGET_DIR=str(target), CARGO_NET_OFFLINE='true')
+        binary = inst.cargo_build(crate, env, True, '')
+        self.assertEqual(inst.output(binary), 'isolated build')
+
     def test_native_archive_survives_original_and_does_not_remember_remote_urls(self):
         self.layout.store(create=True)
         source = self.home/'skia-cpu.tar.gz'
-        source.write_bytes(b'local native input')
-        env = {'SKIA_BINARIES_URL': 'file://' + str(source)}
-        spec = inst.native_archive(env, self.layout.root, self.home, None)
-        source.unlink()
+        data = b'local native input'
+        source.write_bytes(data)
+        original = {'SKIA_BINARIES_URL': 'file://' + str(source)}
+        spec = None
+        snapshots = []
+        for label in ('first import', 'already cached', 'reuse'):
+            work = self.layout.root/label
+            work.mkdir(mode=0o700)
+            env = original.copy() if label != 'reuse' else {}
+            if label == 'reuse':
+                source.unlink()
+            saved = inst.native_archive(env, self.layout.root, work, spec)
+            if spec is None:
+                spec = {'filename': source.name, 'sha256': hashlib.sha256(data).hexdigest()}
+            self.assertEqual(saved, spec)
+            path = Path(env['SKIA_BINARIES_URL'].removeprefix('file://'))
+            self.assertEqual(path.parent, work)
+            snapshots.append(path)
+        asset = self.layout.root/'skia-inputs'/spec['sha256']/source.name
+        self.assertEqual(asset.read_bytes(), data)
+        asset.write_bytes(b'changed after verification')
+        for path in snapshots:
+            self.assertEqual(path.read_bytes(), data)
         replay = {}
-        self.assertEqual(inst.native_archive(replay, self.layout.root, self.home, spec), spec)
-        self.assertEqual(env, replay)
-        self.assertEqual(Path(env['SKIA_BINARIES_URL'][7:]).read_bytes(), b'local native input')
+        with self.assertRaisesRegex(inst.Refuse, 'changed'):
+            inst.native_archive(replay, self.layout.root, self.home, spec)
+        self.assertNotIn('SKIA_BINARIES_URL', replay)
         remote = {'SKIA_BINARIES_URL': 'https://name:secret@example.invalid/build.tar.gz'}
         self.assertIsNone(inst.native_archive(remote, self.layout.root, self.home, spec))
         reset = {'SKIA_BINARIES_URL': ''}
         self.assertIsNone(inst.native_archive(reset, self.layout.root, self.home, spec))
         self.assertNotIn('SKIA_BINARIES_URL', reset)
+
+    def test_native_archive_refuses_unsafe_cache_components(self):
+        self.layout.store(create=True)
+        source = self.home/'skia.tar.gz'
+        source.write_bytes(b'known archive')
+        spec = {'filename': source.name, 'sha256': inst.digest(source)}
+        original = {'SKIA_BINARIES_URL': 'file://' + str(source)}
+        for component in ('inputs', 'sha', 'file'):
+            for kind in ('symlink', 'writable'):
+                with self.subTest(component=component, kind=kind), tempfile.TemporaryDirectory(dir=self.layout.root) as tmp:
+                    root = Path(tmp)
+                    work = root/'work'
+                    work.mkdir(mode=0o700)
+                    inputs = root/'skia-inputs'
+                    asset = inputs/spec['sha256']/source.name
+                    asset.parent.mkdir(parents=True)
+                    asset.write_bytes(source.read_bytes())  # A matching digest is not sufficient.
+                    entry = {'inputs': inputs, 'sha': asset.parent, 'file': asset}[component]
+                    if kind == 'symlink':
+                        target = root/'elsewhere'
+                        entry.rename(target)
+                        entry.symlink_to(target)
+                    else:
+                        entry.chmod(entry.stat().st_mode | 0o020)
+                    replay = {}
+                    with self.assertRaisesRegex(inst.Refuse, 'Unsafe'):
+                        inst.native_archive(replay, root, work, spec)
+                    self.assertNotIn('SKIA_BINARIES_URL', replay)
+                    if component != 'file':
+                        asset.unlink()  # Cold imports must not publish through this directory either.
+                        with self.assertRaisesRegex(inst.Refuse, 'Unsafe'):
+                            inst.native_archive(original.copy(), root, work, None)
+                        self.assertFalse(asset.exists())
 
     def test_status_probes_distribution_not_path_shadow(self):
         self.legacy()
@@ -111,9 +220,10 @@ class InstallerTest(unittest.TestCase):
         distro.parent.mkdir(parents=True)
         distro.write_text('#!/bin/sh\n[ "$1" = --version ] && echo "niri 27.01-1 (abcdef123)"\n')
         distro.chmod(0o755)
-        env = dict(os.environ, PATH=str(self.home/'.local/bin') + ':' + os.environ['PATH'])
+        env = dict(os.environ, PATH=str(self.home/'.local/bin') + ':' + os.environ['PATH'],
+                   PYTHONHOME=str(self.home/'unrelated Python prefix'))
         status = subprocess.check_output(['bash', inst.PORT/'install.sh', 'status', '--stock-bin', distro],
-                                         env=env, text=True)
+                                         env=env, cwd=self.home, text=True)
         self.assertIn('niri 27.01-1 (abcdef123)', status)
         self.assertIn('legacy', status)
         self.assertFalse(self.layout.root.exists())
@@ -178,6 +288,33 @@ class InstallerTest(unittest.TestCase):
             t.addfile(entry, io.BytesIO(manifest))
         return path, hashlib.sha256(path.read_bytes()).hexdigest()
 
+    def test_explicit_and_cached_archives_leave_independent_verified_snapshots(self):
+        rev = 'a' * 40
+        source, sha = self.write_archive(rev, '27.1.0')
+        cache = self.home/'archive cache'
+        cached = cache/f'{sha}.tar.gz'
+        with patch.dict(os.environ, SEEKEY_NIRI_ARCHIVE_CACHE=str(cache), SEEKEY_NIRI_STOCK_VERSION='27.1.0'):
+            stages = []
+            for name, origin in [('direct', source), ('from cache', '-')]:
+                stage = self.home/name
+                (stage/'src').mkdir(parents=True)
+                unpack.prepare(stage, origin, rev, sha)
+                stages.append(stage)
+                source.write_bytes(b'changed external file')
+            self.assertEqual(inst.digest(cached), sha)
+            cached.write_bytes(b'changed cache file')
+            for stage in stages:
+                self.assertEqual(inst.digest(stage/'upstream.tar.gz'), sha)
+                self.assertIn('27.1.0', (stage/'src/Cargo.toml').read_text())
+
+            dest = self.home/'must not publish'
+            result = subprocess.run(['bash', inst.PORT/'prepare.sh', '--with-archive', dest, '-', rev, sha],
+                                    capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('Invalid archive SHA-256', result.stderr)
+            self.assertFalse(dest.exists())
+            self.assertEqual(list(self.home.glob('.niri-stacklife.*')), [])
+
     @unittest.skipIf(os.geteuid() == 0, 'installer intentionally refuses mutation as root')
     def test_rejected_upstreams_do_not_change_the_selected_install(self):
         generation = self.select_fixture()
@@ -188,20 +325,25 @@ class InstallerTest(unittest.TestCase):
         rev = 'abcdef123' + '0'*31
         archive, sha = self.write_archive(rev, '27.1.0')
         cmd = ['bash', inst.PORT/'install.sh', 'update', '--stock-bin', distro, '--archive', archive]
+        # An ordinary project can contain an unrelated module with this name.
+        # The command must reach the real verifier regardless of its launch directory.
+        (self.home/'tarfile.py').touch()
+        env = dict(os.environ, PYTHONPATH=str(self.home), PYTHONHOME=str(self.home/'unrelated Python prefix'))
         for options, expected in [([], 'reports commit'),
                 (['--revision', rev, '--sha256', '0'*64], 'Invalid archive SHA-256'),
                 (['--revision', rev[:-1]+'1', '--sha256', sha], 'Archive Git commit'),
                 (['--revision', rev, '--sha256', sha], 'FAILED')]:
             with self.subTest(expected=expected):
-                failed = subprocess.run(cmd + options, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                failed = subprocess.run(cmd + options, cwd=self.home, env=env, text=True,
+                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
                 self.assertNotEqual(failed.returncode, 0, failed.stdout)
                 self.assertIn(expected, failed.stdout)
                 self.assertEqual(self.layout.current.resolve(), generation)
                 self.assertEqual(self.layout.plan(False), [])
         _, old_sha = self.write_archive(rev, '26.4.0')
         distro.write_text('#!/bin/sh\n[ "$1" = --version ] && echo "niri 27.01 (unknown commit)"\n')
-        failed = subprocess.run(cmd + ['--revision', rev, '--sha256', old_sha], text=True,
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        failed = subprocess.run(cmd + ['--revision', rev, '--sha256', old_sha], cwd=self.home, env=env,
+                                text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.assertNotEqual(failed.returncode, 0)
         self.assertIn('does not match stock niri', failed.stdout)
         self.assertEqual(self.layout.current.resolve(), generation)

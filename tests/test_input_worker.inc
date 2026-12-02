@@ -25,6 +25,7 @@ struct ScriptNode {
     ScriptNode *wake_node, *observe;
     gint *observe_pad_count;
     guint wake_after, wake_key, observed;
+    gboolean change_mode_on_read;
 };
 
 struct TestInputFeed {
@@ -108,6 +109,18 @@ int __wrap_libevdev_new_from_fd(int fd, struct libevdev **out)
             for (guint i = 0; i < G_N_ELEMENTS(axes); i++)
                 libevdev_enable_event_code(dev, EV_REL, axes[i], NULL);
         }
+        /* A new evdev open starts with its own empty kernel/client queue.
+         * Unlike evdev, the FIFO's wake byte would survive the old close. */
+        if (node->reader >= 0) {
+            if (node->wake_pending) {
+                char wake;
+                ssize_t n;
+                do { n = read(fd, &wake, 1); } while (n < 0 && errno == EINTR);
+                require_syscall(n == 1, "discard old reader wakeup");
+                node->wake_pending = FALSE;
+            }
+            node->head = node->records->len;
+        }
         node->reader = fd;
         *out = dev;
         result = 0;
@@ -168,6 +181,11 @@ int __wrap_libevdev_next_event(struct libevdev *dev, unsigned int flags,
             g_cond_broadcast(&scripts_changed);
             result = -EAGAIN;
             break;
+        }
+        if (node->change_mode_on_read) {
+            node->change_mode_on_read = FALSE;
+            require_syscall(chmod(node->path, 0000) == 0 && chmod(node->path, 0600) == 0,
+                            "change permissions during raw batch");
         }
         ScriptRecord record = g_array_index(node->records, ScriptRecord, node->head++);
         if (record.flags != flags) node->wrong_flags++;
@@ -579,6 +597,7 @@ static void test_sync_across_budget_preserves_privacy_and_snapshot(void)
     append_script(lost, (ScriptRecord){LIBEVDEV_READ_FLAG_SYNC, -EAGAIN});
     append_script(lost, (ScriptRecord){LIBEVDEV_READ_FLAG_NORMAL, -EINTR});
     append_script(lost, raw_record(EV_KEY, KEY_B, 1));
+    append_script(lost, raw_record(EV_KEY, KEY_F3, 1));
     seekey_input_start(feed->input);
     gboolean drained = test_feed_wait_idle(feed);
     flush_dispatches();
@@ -589,11 +608,12 @@ static void test_sync_across_budget_preserves_privacy_and_snapshot(void)
     TEST_ASSERT_TRUE(read_before_key >= 4 && read_before_key < 140);
     TEST_ASSERT_EQUAL_UINT(0, wrong_flags);
     TEST_ASSERT_EQUAL_UINT(1, result.resets);
-    TEST_ASSERT_EQUAL_UINT(3, result.presses); /* F1, F2 and post-recovery B only. */
+    TEST_ASSERT_EQUAL_UINT(3, result.presses); /* F1, F2 and post-recovery F3. */
     TEST_ASSERT_EQUAL_UINT(1, result.releases);
-    TEST_ASSERT_TRUE(held(&result, KEY_B));
+    TEST_ASSERT_EQUAL_UINT(2, result.private_bubbles);
+    TEST_ASSERT_FALSE(held(&result, KEY_B));
     TEST_ASSERT_FALSE(held(&result, KEY_A));
-    TEST_ASSERT_EQUAL_STRING("Ctrl + B", result.last_bubble.combo);
+    TEST_ASSERT_EQUAL_STRING("Ctrl + F3", result.last_bubble.combo);
     TEST_ASSERT_TRUE(result.last_bubble.caps_lock);
 }
 
@@ -665,7 +685,7 @@ static void test_watch_hotplug_permissions_and_directory_replacement(void)
     append_script(keyboard, raw_record(EV_KEY, KEY_J, 1));
     delivered &= wait_for_drain(keyboard);
     flush_dispatches();
-    gboolean released_old = !held(&result, KEY_A) && held(&result, KEY_J) && result.resets == 1;
+    gboolean released_old = !held(&result, KEY_A) && held(&result, KEY_J) && result.resets >= 1;
 
     /* Lose the watch (IN_MOVE_SELF) while its path is absent. Replace the
      * directory and let the short retry install a watch before rescanning. */
@@ -713,8 +733,9 @@ static void test_watch_overflow_rescans_nodes(void)
     test_feed_free(feed);
     close(ends[1]);
     TEST_ASSERT_TRUE(attached && drained);
-    TEST_ASSERT_EQUAL_UINT(1, trace.count);
-    TEST_ASSERT_EQUAL_UINT(KEY_F4, trace.messages[0].code);
+    TEST_ASSERT_EQUAL_UINT(2, trace.count);
+    TEST_ASSERT_TRUE(trace.messages[0].reset_display);
+    TEST_ASSERT_EQUAL_UINT(KEY_F4, trace.messages[1].code);
 }
 
 static void attach_script_pad(TestInputFeed *feed, ScriptPad *pad)
@@ -728,6 +749,76 @@ static void attach_script_pad(TestInputFeed *feed, ScriptPad *pad)
     require_syscall(pad->fd >= 0, "create pad readiness fd");
     feed->input->touchpad_context = pad->context;
     script_pad = pad;
+}
+
+static void test_watch_revalidation_precedes_ready_and_buffered_input(void)
+{
+    const guint32 notices[] = {IN_ATTRIB, IN_Q_OVERFLOW, IN_IGNORED, IN_ATTRIB};
+    for (guint n = 0; n < G_N_ELEMENTS(notices); n++) {
+        gboolean during_batch = n == 3;
+        gboolean buffered = notices[n] != IN_ATTRIB;
+        SeekeyConfig config = worker_config();
+        WorkerTrace trace = {0};
+        TestInputFeed *feed = empty_feed(&config, record_event, NULL, &trace);
+        ScriptNode *node = script_node(feed, TRUE, FALSE);
+        discover_feed(feed);
+        InputDevice *reader = g_ptr_array_index(feed->input->devices, 0);
+        append_script(node, raw_record(EV_KEY, KEY_F1, 1));
+        guint prefix = buffered ? INPUT_BATCH : 1;
+        for (guint i = 1; i < prefix; i++)
+            append_script(node, raw_record(EV_SYN, SYN_REPORT, 0));
+        if (buffered) append_script(node, raw_record(EV_KEY, KEY_F2, 1));
+        /* Leave F1 queued for GTK; F2 is either already in libevdev's
+         * next batch, or arrives as a newly readable fd. */
+        gboolean accepted = read_device_events(feed->input, reader, FALSE);
+        if (!buffered) append_script(node, raw_record(EV_KEY, KEY_F2, 1));
+        ScriptPad pad = {.remaining = 1};
+        attach_script_pad(feed, &pad);
+        require_syscall(eventfd_write(pad.fd, 1) == 0, "signal ready pad");
+
+        int notices_fd = -1;
+        if (during_batch) {
+            /* The pad is ready in the same poll as this raw reader, but
+             * the permission notification arrives inside the raw batch. */
+            node->change_mode_on_read = TRUE;
+        } else if (notices[n] == IN_ATTRIB) {
+            /* Read permission is already back when the worker wakes. A
+             * permission snapshot alone cannot authorize old input. */
+            require_syscall(chmod(node->path, 0000) == 0 && chmod(node->path, 0600) == 0,
+                            "change and restore synthetic permissions");
+        } else {
+            int ends[2];
+            require_syscall(pipe2(ends, O_NONBLOCK | O_CLOEXEC) == 0, "create watch stream");
+            close(feed->input->watch_fd);
+            feed->input->watch_fd = ends[0];
+            notices_fd = ends[1];
+            struct inotify_event notice = {.wd = -1, .mask = notices[n]};
+            require_syscall(write(notices_fd, &notice, sizeof(notice)) == sizeof(notice),
+                            "signal loss of watch history");
+        }
+        guint opens = node->opens;
+        feed->input->thread = g_thread_new("revalidate", short_retry_worker, feed->input);
+        gboolean reopened = wait_for_probe(node, opens, 1000);
+        flush_dispatches();
+        gboolean cleared = trace.count == 1 && trace.messages[0].reset_display;
+        append_script(node, raw_record(EV_KEY, KEY_F4, 1));
+        gboolean resumed = wait_for_drain(node);
+        flush_dispatches();
+        seekey_input_stop(feed->input);
+        guint consumed = node->consumed;
+        test_feed_free(feed);
+        if (notices_fd >= 0) close(notices_fd);
+        script_pad = NULL;
+        close(pad.fd);
+
+        TEST_ASSERT_TRUE(accepted && reopened && cleared && resumed);
+        TEST_ASSERT_EQUAL_UINT(prefix + 1 + during_batch, consumed);
+        TEST_ASSERT_EQUAL_INT(0, pad.dispatches);
+        TEST_ASSERT_EQUAL_INT(0, pad.consumed);
+        TEST_ASSERT_EQUAL_UINT(2, trace.count);
+        TEST_ASSERT_TRUE(trace.messages[0].reset_display);
+        TEST_ASSERT_EQUAL_UINT(KEY_F4, trace.messages[1].code);
+    }
 }
 
 static void test_pad_budget_buffered_queue_and_failed_context(void)
@@ -802,6 +893,7 @@ int run_worker_tests(void)
     RUN_TEST(test_final_key_survives_hup_and_enodev);
     RUN_TEST(test_watch_hotplug_permissions_and_directory_replacement);
     RUN_TEST(test_watch_overflow_rescans_nodes);
+    RUN_TEST(test_watch_revalidation_precedes_ready_and_buffered_input);
     RUN_TEST(test_pad_budget_buffered_queue_and_failed_context);
     RUN_TEST(test_stop_without_raw_readers);
     return UnityEnd();

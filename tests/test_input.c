@@ -11,6 +11,7 @@ typedef struct {
     guint releases;
     guint resets;
     guint bubbles;
+    guint private_bubbles;
     KeyEventMessage last_bubble;
 } InputResult;
 
@@ -32,6 +33,7 @@ static void receive_bubble(const KeyEventMessage *event, gpointer data)
 {
     InputResult *result = data;
     result->bubbles++;
+    if (event->private_typing) result->private_bubbles++;
     result->last_bubble = *event;
 }
 
@@ -60,6 +62,7 @@ static InputDevice *memory_keyboard(SeekeyInput *input)
     libevdev_enable_event_code(device->dev, EV_KEY, KEY_A, NULL);
     libevdev_enable_event_code(device->dev, EV_KEY, KEY_J, NULL);
     libevdev_enable_event_code(device->dev, EV_KEY, KEY_LEFTCTRL, NULL);
+    libevdev_enable_event_code(device->dev, EV_KEY, KEY_F2, NULL);
     g_ptr_array_add(input->devices, device);
     return device;
 }
@@ -146,17 +149,17 @@ static void test_private_releases_never_escape(void)
         TEST_ASSERT_EQUAL_UINT(1, result.presses);
         TEST_ASSERT_EQUAL_UINT(0, result.releases);
         send_key(&input, KEY_A, 1);
-        TEST_ASSERT_TRUE(held(&result, KEY_A));
+        TEST_ASSERT_FALSE(held(&result, KEY_A));
         send_key(&input, KEY_LEFTCTRL, 0);
         send_key(&input, KEY_A, 0);
-        TEST_ASSERT_EQUAL_UINT(2, result.releases);
+        TEST_ASSERT_EQUAL_UINT(1, result.releases);
         TEST_ASSERT_FALSE(held(&result, KEY_A));
         send_key(&input, KEY_LEFTSHIFT, 1);
         send_key(&input, KEY_A, 1);
         send_key(&input, KEY_A, 0);
         send_key(&input, KEY_LEFTSHIFT, 0);
-        TEST_ASSERT_EQUAL_UINT(3, result.presses);
-        TEST_ASSERT_EQUAL_UINT(3, result.releases);
+        TEST_ASSERT_EQUAL_UINT(2, result.presses);
+        TEST_ASSERT_EQUAL_UINT(2, result.releases);
     }
 }
 
@@ -171,22 +174,22 @@ static void test_recovery_keeps_survivors_without_revealing_hidden_keys(void)
     InputDevice *survivor = memory_keyboard(&input);
     queue_device_key(&input, survivor, KEY_A, 1); /* Hidden before Ctrl. */
     queue_device_key(&input, lost, KEY_LEFTCTRL, 1);
-    queue_device_key(&input, survivor, KEY_J, 1);
+    queue_device_key(&input, survivor, KEY_F2, 1);
     lost->active = FALSE;
     rebuild_keyboard_state(&input);
     flush_dispatches();
     TEST_ASSERT_FALSE(input.pressed[KEY_LEFTCTRL]);
     TEST_ASSERT_TRUE(input.pressed[KEY_A]);
     TEST_ASSERT_FALSE(held(&result, KEY_A));
-    TEST_ASSERT_TRUE(held(&result, KEY_J));
+    TEST_ASSERT_TRUE(held(&result, KEY_F2));
     TEST_ASSERT_FALSE(held(&result, KEY_LEFTCTRL));
     TEST_ASSERT_EQUAL_UINT(2, result.presses);
     TEST_ASSERT_EQUAL_UINT(1, result.releases);
-    libevdev_set_event_value(survivor->dev, EV_KEY, KEY_J, 0);
+    libevdev_set_event_value(survivor->dev, EV_KEY, KEY_F2, 0);
     rebuild_keyboard_state(&input);
     flush_dispatches();
     TEST_ASSERT_EQUAL_UINT(1, result.resets);
-    TEST_ASSERT_FALSE(held(&result, KEY_J));
+    TEST_ASSERT_FALSE(held(&result, KEY_F2));
     queue_device_key(&input, survivor, KEY_A, 0);
     flush_dispatches();
     TEST_ASSERT_EQUAL_UINT(1, result.releases);
@@ -217,54 +220,34 @@ static void test_shared_device_key_waits_for_last_release(void)
     g_ptr_array_free(input.devices, TRUE);
 }
 
-/* Both keyboards hold the same code, but only one press was public.
- * A private-first press must not steal the later Ctrl shortcut; a private-
- * last press must not keep that shortcut visible after release or loss. */
-static void test_private_and_admitted_holders_are_independent(void)
+static void test_same_and_cross_keyboard_modifiers_never_declassify_letters(void)
 {
-    for (int private_first = 0; private_first < 2; private_first++) {
-        for (int loss = 0; loss < 4; loss++) {
-            SeekeyInput input;
-            InputResult result = {0};
-            initialize_input(&input, &result, "off");
-            g_autoptr(GPtrArray) keyboards = single_keyboard(&input);
-            InputDevice *private = g_ptr_array_index(keyboards, 0);
-            InputDevice *public = memory_keyboard(&input);
-            if (private_first) queue_device_key(&input, private, KEY_A, 1);
-            queue_device_key(&input, public, KEY_LEFTCTRL, 1);
-            if (private_first) queue_device_key(&input, private, KEY_A, 1); /* Not a new down. */
-            queue_device_key(&input, public, KEY_A, 1);
-            queue_device_key(&input, public, KEY_LEFTCTRL, 0);
-            if (!private_first) queue_device_key(&input, private, KEY_A, 1);
-            flush_dispatches();
-            TEST_ASSERT_TRUE(held(&result, KEY_A));
-            TEST_ASSERT_EQUAL_UINT(2, result.presses);
-            if (loss == 3) {
-                queue_device_key(&input, private, KEY_A, 0);
+    const char *modes[] = {"masked", "off"};
+    const guint modifiers[] = {KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA, KEY_RIGHTALT};
+    for (guint i = 0; i < G_N_ELEMENTS(modes); i++) {
+        SeekeyInput input;
+        InputResult result = {0};
+        initialize_input(&input, &result, modes[i]);
+        input.callback = receive_bubble;
+        g_autoptr(GPtrArray) keyboards = single_keyboard(&input);
+        InputDevice *first = g_ptr_array_index(keyboards, 0);
+        InputDevice *second = memory_keyboard(&input);
+        for (guint k = 0; k < G_N_ELEMENTS(modifiers); k++) {
+            queue_device_key(&input, first, modifiers[k], 1);
+            for (guint d = 0; d < 2; d++) {
+                InputDevice *writer = d ? second : first;
+                /* The other reader's modifier release has not been consumed. */
+                queue_device_key(&input, writer, KEY_A, 1);
                 flush_dispatches();
-                TEST_ASSERT_TRUE(held(&result, KEY_A));
-                TEST_ASSERT_EQUAL_UINT(1, result.releases); /* Only Ctrl. */
-                queue_device_key(&input, public, KEY_A, 0);
-                flush_dispatches();
+                TEST_ASSERT_TRUE(result.last_bubble.private_typing);
+                TEST_ASSERT_EQUAL_UINT(0, result.last_bubble.code);
+                TEST_ASSERT_EQUAL_STRING("", result.last_bubble.combo);
+                TEST_ASSERT_EQUAL_STRING("", result.last_bubble.name);
                 TEST_ASSERT_FALSE(held(&result, KEY_A));
-                TEST_ASSERT_EQUAL_UINT(2, result.releases);
-                continue;
+                queue_device_key(&input, writer, KEY_A, 0);
             }
-            if (loss == 0) {
-                queue_device_key(&input, public, KEY_A, 0);
-            } else {
-                if (loss == 1) libevdev_set_event_value(public->dev, EV_KEY, KEY_A, 0);
-                else g_ptr_array_remove(keyboards, public);
-                rebuild_keyboard_state(&input);
-            }
+            queue_device_key(&input, first, modifiers[k], 0);
             flush_dispatches();
-            TEST_ASSERT_FALSE(held(&result, KEY_A));
-            TEST_ASSERT_EQUAL_UINT(1, input.pressed[KEY_A]);
-            TEST_ASSERT_EQUAL_UINT(loss != 0, result.resets);
-            queue_device_key(&input, private, KEY_A, 0);
-            flush_dispatches();
-            TEST_ASSERT_EQUAL_UINT(loss == 0 ? 2 : 1, result.releases);
-            TEST_ASSERT_EQUAL_UINT(2, result.presses);
         }
     }
 }
@@ -590,8 +573,8 @@ static void test_private_queue_has_no_key_identity_or_debug_text(void)
         input.config.debug_input = FALSE;
         send_key(&input, KEY_LEFTCTRL, 1);
         send_key(&input, KEY_KP1, 1);
-        TEST_ASSERT_EQUAL_STRING("Ctrl + Num 1", result.last_bubble.combo);
-        TEST_ASSERT_FALSE(result.last_bubble.private_typing);
+        TEST_ASSERT_TRUE(result.last_bubble.private_typing);
+        TEST_ASSERT_EQUAL_STRING("", result.last_bubble.combo);
         send_key(&input, KEY_RIGHTALT, 1);
         send_key(&input, KEY_E, 1);
         TEST_ASSERT_TRUE(result.last_bubble.private_typing);
@@ -683,7 +666,7 @@ int run_input_tests(void)
     RUN_TEST(test_private_releases_never_escape);
     RUN_TEST(test_recovery_keeps_survivors_without_revealing_hidden_keys);
     RUN_TEST(test_shared_device_key_waits_for_last_release);
-    RUN_TEST(test_private_and_admitted_holders_are_independent);
+    RUN_TEST(test_same_and_cross_keyboard_modifiers_never_declassify_letters);
     RUN_TEST(test_bubbles_keep_deferred_shift_and_modifier_combo);
     RUN_TEST(test_reported_fn_combinations_and_privacy);
     RUN_TEST(test_touchpad_classification_excludes_direct_touch_and_pen);

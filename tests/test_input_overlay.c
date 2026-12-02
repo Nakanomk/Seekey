@@ -67,6 +67,7 @@ static TestInputFeed *current_feed;
 static GThread *ui_thread;
 static gint wrong_thread;
 static guint private_count;
+static guint state_deliveries, state_resets;
 static gboolean private_payload;
 static gint captured_debug_lines;
 static GPrintFunc saved_printerr;
@@ -365,6 +366,8 @@ static void receive_test_state(SeekeyKeyStateChange change, guint code, gpointer
         g_atomic_int_inc(&wrong_thread);
         return;
     }
+    state_deliveries++;
+    if (change == SEEKEY_KEY_STATE_RESET) state_resets++;
     on_bongo_key_state(change, code, &((TestOverlay *)overlay)->state);
 }
 
@@ -375,6 +378,7 @@ static void open_feed(const SeekeyConfig *config)
     g_atomic_int_set(&wrong_thread, 0);
     private_payload = FALSE;
     private_count = 0;
+    state_deliveries = state_resets = 0;
     gboolean bongo = is_bongo_mode(&current_overlay->state);
     current_feed = test_feed_new(config, bongo ? NULL : receive_test_event,
                                  bongo ? receive_test_state : NULL, current_overlay);
@@ -586,6 +590,57 @@ static void test_fast_typing_coalesces_visible_edits(void)
     TEST_ASSERT_LESS_THAN_UINT(16, typing_updates);
 }
 
+static void test_overlay_reconciles_a_save_before_its_privacy_watch(void)
+{
+    g_autofree char *file = test_write_file("start.ini", "[general]\ntyping-display=full\n");
+    SeekeyConfig config = overlay_defaults();
+    g_strlcpy(config.config_path, file, sizeof(config.config_path));
+    TEST_ASSERT_TRUE(seekey_config_load(&config, NULL));
+    open_ui(&config);
+    deliver_key(KEY_A, "A");
+    g_strlcpy(config.typing_display, "off", sizeof(config.typing_display));
+    TEST_ASSERT_TRUE(seekey_config_save(&config, NULL)); /* Between initial read and watch. */
+    AppState *state = &current_overlay->state;
+    watch_privacy_before_capture(state);
+    TEST_ASSERT_EQUAL_STRING("off", state->config.typing_display);
+    TEST_ASSERT_EQUAL_UINT(0, row_size());
+    TEST_ASSERT_NULL(state->typing_text);
+}
+
+static void test_long_typing_rotates_complete_bounded_bubbles(void)
+{
+    SeekeyConfig config = overlay_defaults();
+    config.max_items = 2;
+    config.typing_max_width = 0;
+    open_ui(&config);
+    char first[TYPING_GROUP_BYTES + 1];
+    memset(first, 'a', sizeof(first) - 1);
+    first[sizeof(first) - 1] = '\0';
+    for (guint i = 0; i < TYPING_GROUP_BYTES; i++) deliver_key(KEY_A, "A");
+    deliver_key(KEY_B, "B");
+    flush_pending_typing(&current_overlay->state, TRUE);
+    TEST_ASSERT_EQUAL_UINT(2, row_size());
+    expect_key(0, first);
+    expect_key(1, "b");
+}
+
+static void test_backlog_overflow_resets_old_holds_before_new_keys(void)
+{
+    SeekeyConfig config = overlay_defaults();
+    g_strlcpy(config.visual_mode, "bongocat", sizeof(config.visual_mode));
+    open_feed(&config);
+    push_event(EV_KEY, KEY_A, 1);
+    drain_feed();
+    push_event(EV_KEY, KEY_A, 0);
+    for (guint i = 0; i < 300; i++) tap_key(KEY_F1);
+    push_event(EV_KEY, KEY_J, 1);
+    drain_feed();
+    TEST_ASSERT_TRUE(state_resets > 0 && state_deliveries < 300);
+    SeekeyBongoState *bongo = &current_overlay->state.bongo;
+    TEST_ASSERT_EQUAL_UINT(0, bongo->pressed_order[seekey_bongo_key_index[KEY_A] - 1]);
+    TEST_ASSERT_EQUAL_UINT(seekey_bongo_key_index[KEY_J], bongo->active_keys[1]);
+}
+
 static void test_typing_idle_splits_group_without_removing_it(void)
 {
     SeekeyConfig config = overlay_defaults();
@@ -625,14 +680,17 @@ static void check_private_boundary(gboolean masked)
     TEST_ASSERT_FALSE(private_payload);
     TEST_ASSERT_EQUAL_INT(0, g_atomic_int_get(&captured_debug_lines));
     tap_key(BTN_LEFT);
-    push_event(EV_KEY, KEY_LEFTCTRL, 1); tap_key(KEY_A);
-    push_event(EV_KEY, KEY_LEFTCTRL, 0);
     drain_feed();
-    TEST_ASSERT_EQUAL_UINT(masked ? 4 : 3, row_size());
+    TEST_ASSERT_EQUAL_UINT(masked ? 3 : 2, row_size());
     expect_mouse(0, NULL, 1);
     if (masked) expect_key(1, _("<Some Characters>"));
     expect_mouse(masked ? 2 : 1, NULL, 1);
-    expect_key(masked ? 3 : 2, "Ctrl + A");
+    push_event(EV_KEY, KEY_LEFTCTRL, 1); tap_key(KEY_A); tap_key(KEY_F2);
+    push_event(EV_KEY, KEY_LEFTCTRL, 0);
+    drain_feed();
+    TEST_ASSERT_EQUAL_UINT(4, private_count);
+    TEST_ASSERT_FALSE(private_payload);
+    expect_key(row_size() - 1, "Ctrl + F2");
 }
 
 static void test_masked_keypad_and_shortcut(void) { check_private_boundary(TRUE); }
@@ -913,6 +971,9 @@ static int run_overlay_tests(void)
     RUN_TEST(test_laptop_actions_render_as_distinct_shortcuts);
     RUN_TEST(test_full_typing_shift_and_repeat_boundaries);
     RUN_TEST(test_fast_typing_coalesces_visible_edits);
+    RUN_TEST(test_overlay_reconciles_a_save_before_its_privacy_watch);
+    RUN_TEST(test_long_typing_rotates_complete_bounded_bubbles);
+    RUN_TEST(test_backlog_overflow_resets_old_holds_before_new_keys);
     RUN_TEST(test_typing_idle_splits_group_without_removing_it);
     RUN_TEST(test_masked_keypad_and_shortcut);
     RUN_TEST(test_shutdown_cancels_queued_delivery);

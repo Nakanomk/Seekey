@@ -4,6 +4,7 @@ src/*.o
 build/
 *.o
 *.a
+__pycache__/
 
 # Generated compile database (paths are machine-specific)
 compile_commands.json

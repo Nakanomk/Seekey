@@ -236,24 +236,14 @@ const char *seekey_typing_display_text(const SeekeyConfig *config,
     return typed;
 }
 
-gboolean seekey_key_is_private_typing(const SeekeyConfig *config,
-                                      guint code, guint modifier_mask)
+gboolean seekey_key_is_private_typing(const SeekeyConfig *config, guint code)
 {
     if (config == NULL || g_str_equal(config->typing_display, "full"))
         return FALSE;
 
-    /* evdev cannot distinguish Ctrl+Alt text entry from a shortcut. Right
-     * Alt (including a synthesized Ctrl alongside it) also selects text.
-     * Super and unambiguous Ctrl/left-Alt shortcuts are still public. */
-    guint ctrl_alt = modifier_mask & (SEEKEY_MOD_CTRL | SEEKEY_MOD_ALT);
-    if ((modifier_mask & SEEKEY_MOD_SUPER) ||
-        (!(modifier_mask & SEEKEY_MOD_ALTGR) &&
-         (ctrl_alt == SEEKEY_MOD_CTRL || ctrl_alt == SEEKEY_MOD_ALT)))
-        return FALSE;
-
-    /* These keys can type characters even when the US text mapper cannot
-     * resolve them. Keep their physical locations private regardless of
-     * Num Lock or the active layout; shortcuts remain visible above. */
+    /* evdev reports physical positions, not their effective layout roles.
+     * Neither a modifier on this keyboard nor a pending release on another
+     * may declassify a character-capable key. Include non-US and keypad text. */
     if ((code >= KEY_BRL_DOT1 && code <= KEY_BRL_DOT10) ||
         (code >= KEY_NUMERIC_0 && code <= KEY_NUMERIC_D))
         return TRUE;

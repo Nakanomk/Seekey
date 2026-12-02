@@ -58,7 +58,6 @@ struct SeekeyInput {
     /* Number of physical and state-admitted holders of each key. */
     guint pressed[MAX_KEY_CODE + 1];
     guint reported[MAX_KEY_CODE + 1];
-    gboolean keyboard_syncing;
     gboolean caps_lock;
     gboolean caps_lock_initialized;
     gint keyboard_count;
@@ -72,6 +71,8 @@ struct SeekeyInput {
     guint scroll_direction[2]; /* last accepted code on each axis, or zero */
     gint64 scroll_time_us[2];
     struct DispatchPage *dispatch_head, *dispatch_tail;
+    guint queued;
+    gboolean dispatch_reset;
     gint64 tail_mouse_us;
     GSource *dispatch_source;
 };
@@ -84,7 +85,7 @@ typedef struct {
     };
 } Dispatch;
 
-enum { DISPATCH_PAGE_SIZE = 32, DISPATCH_BATCH_SIZE = 32 };
+enum { DISPATCH_PAGE_SIZE = 32, DISPATCH_BATCH_SIZE = 32, DISPATCH_LIMIT = 256 };
 typedef struct DispatchPage {
     struct DispatchPage *next;
     guint begin, end;
@@ -99,6 +100,8 @@ static void remove_dispatch_source_locked(SeekeyInput *input)
     g_source_destroy(input->dispatch_source);
     g_clear_pointer(&input->dispatch_source, g_source_unref);
 }
+
+static void clear_dispatch_queue_locked(SeekeyInput *input);
 
 static gboolean drain_dispatches(gpointer data)
 {
@@ -117,6 +120,19 @@ static gboolean drain_dispatches(gpointer data)
             g_mutex_unlock(&input->lock);
             return G_SOURCE_CONTINUE;
         }
+        if (input->dispatch_reset) {
+            input->dispatch_reset = FALSE;
+            g_mutex_unlock(&input->lock);
+            if (input->callback) {
+                const KeyEventMessage reset = { .reset_display = TRUE };
+                input->callback(&reset, input->user_data);
+            }
+            if (input->key_state_callback)
+                input->key_state_callback(SEEKEY_KEY_STATE_RESET, 0, input->user_data);
+            g_mutex_lock(&input->lock);
+            continue;
+        }
+        input->queued--;
         Dispatch item = head->items[head->begin++];
         if (head->begin == head->end) {
             input->dispatch_head = head->next;
@@ -153,6 +169,13 @@ static void enqueue_dispatch(SeekeyInput *input, const Dispatch *item, gint64 mo
             return;
         }
     }
+    if (input->queued == DISPATCH_LIMIT) {
+        /* Dropping isolated releases strands keys in the GTK view. Discard
+         * stale history as one unit; reset the view before any newer record. */
+        clear_dispatch_queue_locked(input);
+        input->dispatch_reset = TRUE;
+        tail = NULL;
+    }
     if (!tail || tail->end == DISPATCH_PAGE_SIZE) {
         DispatchPage *page = g_new(DispatchPage, 1);
         page->next = NULL;
@@ -162,6 +185,7 @@ static void enqueue_dispatch(SeekeyInput *input, const Dispatch *item, gint64 mo
         input->dispatch_tail = tail = page;
     }
     tail->items[tail->end++] = *item;
+    input->queued++;
     if (!input->dispatch_source) {
         input->dispatch_source = g_idle_source_new(); /* G_PRIORITY_DEFAULT_IDLE */
         g_source_set_callback(input->dispatch_source, drain_dispatches, input, NULL);
@@ -178,6 +202,8 @@ static void clear_dispatch_queue_locked(SeekeyInput *input)
         g_free(page);
     }
     input->dispatch_tail = NULL;
+    input->queued = 0;
+    input->dispatch_reset = FALSE;
 }
 
 /* Called on the GTK thread after the worker is joined. */
@@ -273,7 +299,8 @@ static gboolean device_is_touchpad(struct libevdev *dev)
 static int open_input_node(SeekeyInput *input, const char *path, int flags,
                            struct stat *st)
 {
-    int fd = open(path, O_RDONLY | O_CLOEXEC | (flags & O_NONBLOCK));
+    /* The watch covers direct children, not arbitrary symlink targets. */
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | (flags & O_NONBLOCK));
     if (fd < 0) return -1;
     int reason = EACCES;
     if (fstat(fd, st) < 0)
@@ -527,22 +554,26 @@ static InputDevice *device_with_path(GPtrArray *devices, const char *path)
     return NULL;
 }
 
+static gboolean same_node(const InputDevice *device, const struct stat *st)
+{
+    return st->st_dev == device->filesystem && st->st_ino == device->inode &&
+           st->st_rdev == device->devnum;
+}
+
 static gboolean prune_inactive_devices(SeekeyInput *input, GPtrArray *devices)
 {
     gboolean changed = FALSE;
     for (guint i = devices->len; i > 0; i--) {
         InputDevice *device = g_ptr_array_index(devices, i - 1);
         struct stat st;
-        gboolean present = stat(device->path, &st) == 0;
-        gboolean replaced = present && (st.st_dev != device->filesystem ||
-                                         st.st_ino != device->inode);
+        gboolean present = lstat(device->path, &st) == 0;
+        gboolean replaced = present && !same_node(device, &st);
         /* A removal notification may race the fd's final readable+HUP.
          * Finish its already-buffered batches, but never defer access loss. */
         gboolean unlinked = !present && errno == ENOENT;
         gboolean readable = present && faccessat(AT_FDCWD, device->path, R_OK, AT_EACCESS) == 0 &&
             (!input->seat || seekey_input_seat_matches(input->seat, st.st_rdev));
-        if (device->active && device->retiring && device->more &&
-            (unlinked || (replaced && readable))) continue;
+        if (device->active && device->retiring && device->more && unlinked) continue;
         if (!device->active || !readable || replaced) {
             g_ptr_array_remove_index(devices, i - 1);
             changed = TRUE;
@@ -555,6 +586,9 @@ static gboolean prune_inactive_devices(SeekeyInput *input, GPtrArray *devices)
  * context requires a fresh poll mapping. */
 static gboolean scan_input_devices(SeekeyInput *input, gboolean *topology_changed)
 {
+    /* ACLs can be withdrawn and restored between two periodic snapshots.
+     * Without a watch, wait for recovery rather than acquiring readers. */
+    if (input->watch_fd < 0) return FALSE;
     gboolean keyboard_changed = prune_inactive_devices(input, input->devices);
     *topology_changed |= prune_inactive_devices(input, input->mouse_devices);
 
@@ -697,10 +731,7 @@ static void emit_event(SeekeyInput *input, InputDevice *device,
         }
 
         guint mask = modifier_mask(input);
-        /* During SYN_DROPPED another reader may have lost Ctrl-up or
-         * AltGr-down. A stale modifier must not make plain text public. */
-        gboolean private_typing = seekey_key_is_private_typing(
-            &input->config, ev->code, input->keyboard_syncing ? 0 : mask);
+        gboolean private_typing = seekey_key_is_private_typing(&input->config, ev->code);
         gboolean private_altgr = (mask & SEEKEY_MOD_ALTGR) &&
                                  !g_str_equal(input->config.typing_display, "full");
         if (input->key_state_callback && !private_typing &&
@@ -894,7 +925,6 @@ static void handle_keyboard_event(SeekeyInput *input, InputDevice *device,
 static void rebuild_keyboard_state(SeekeyInput *input)
 {
     memset(input->pressed, 0, sizeof(input->pressed));
-    input->keyboard_syncing = FALSE;
     guint surviving[MAX_KEY_CODE + 1] = {0};
     gboolean any_admitted = FALSE;
     gboolean found_caps_led = FALSE;
@@ -903,7 +933,6 @@ static void rebuild_keyboard_state(SeekeyInput *input)
     for (guint i = 0; i < input->devices->len; i++) {
         InputDevice *device = g_ptr_array_index(input->devices, i);
         if (!device->active) continue;
-        input->keyboard_syncing |= device->syncing;
         for (guint code = 0; code <= MAX_KEY_CODE; code++) {
             /* Another device may still be halfway through its sync delta.
              * Its last committed snapshot is valid until that sync ends. */
@@ -961,7 +990,6 @@ static gboolean read_device_events(SeekeyInput *input, InputDevice *device,
         if (rc == -EINTR) return TRUE;
         if (rc == LIBEVDEV_READ_STATUS_SYNC) {
             device->syncing = TRUE;
-            if (!mouse_only) input->keyboard_syncing = TRUE;
             continue;
         }
         if (rc == -EAGAIN) {
@@ -988,30 +1016,62 @@ static gboolean read_device_events(SeekeyInput *input, InputDevice *device,
     return TRUE;
 }
 
-static gboolean drain_input_watch(int fd)
+typedef enum { WATCH_IGNORE, WATCH_RESCAN, WATCH_REOPEN, WATCH_LOST } WatchAction;
+
+static WatchAction input_watch_action(SeekeyInput *input, const struct inotify_event *event)
+{
+    if (event->mask & (IN_IGNORED | IN_UNMOUNT | IN_DELETE_SELF | IN_MOVE_SELF))
+        return WATCH_LOST;
+    if (event->mask & IN_Q_OVERFLOW) return WATCH_REOPEN;
+    if (!(event->mask & (IN_ATTRIB | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO |
+                         IN_CREATE))) return WATCH_IGNORE;
+    if (!event->len) return WATCH_REOPEN; /* Directory permissions changed. */
+    if (!is_event_node_name(event->name)) return WATCH_IGNORE;
+    /* Even if a simultaneous removal already detached the reader, its
+     * output may still be waiting in GTK's unattributed queue. */
+    if (event->mask & (IN_ATTRIB | IN_MOVED_FROM)) return WATCH_REOPEN;
+    GPtrArray *groups[] = {input->devices, input->mouse_devices};
+    for (guint g = 0; g < G_N_ELEMENTS(groups); g++) {
+        for (guint i = 0; i < groups[g]->len; i++) {
+            InputDevice *dev = g_ptr_array_index(groups[g], i);
+            if (!g_str_equal(strrchr(dev->path, '/') + 1, event->name)) continue;
+            /* Only a plain unlink with an fd reporting HUP is a known
+             * unplug tail. Never transfer old backlog to a renamed node. */
+            if (event->mask == IN_DELETE && dev->retiring) continue;
+            if (!dev->retiring && (event->mask & (IN_CREATE | IN_MOVED_TO))) {
+                /* An earlier scan may already have opened this new node. */
+                struct stat st;
+                if (lstat(dev->path, &st) == 0 && same_node(dev, &st)) continue;
+            }
+            return WATCH_REOPEN;
+        }
+    }
+    return WATCH_RESCAN;
+}
+
+/* One bounded read per poll turn. The worker polls again before input, so
+ * even a queue spanning several reads is resolved before raw/pad delivery. */
+static WatchAction drain_input_watch(SeekeyInput *input)
 {
     union {
         struct inotify_event alignment;
         char bytes[4096];
     } buffer;
-    gboolean invalidated = FALSE;
-    ssize_t count;
-    while ((count = read(fd, buffer.bytes, sizeof(buffer.bytes))) > 0) {
-        gsize offset = 0;
-        while (offset + sizeof(struct inotify_event) <= (gsize)count) {
-            struct inotify_event *event =
-                (struct inotify_event *)(buffer.bytes + offset);
-            gsize event_size = sizeof(*event) + event->len;
-            if (event_size > (gsize)count - offset) break;
-            if (event->mask & (IN_IGNORED | IN_UNMOUNT |
-                               IN_DELETE_SELF | IN_MOVE_SELF)) {
-                invalidated = TRUE;
-            }
-            offset += event_size;
-        }
+    ssize_t count = read(input->watch_fd, buffer.bytes, sizeof(buffer.bytes));
+    if (count < 0 && (errno == EINTR || errno == EAGAIN)) return WATCH_IGNORE;
+    if (count <= 0) return WATCH_LOST;
+    WatchAction action = WATCH_IGNORE;
+    for (gsize offset = 0; offset < (gsize)count;) {
+        if ((gsize)count - offset < sizeof(struct inotify_event)) return WATCH_LOST;
+        const struct inotify_event *event = (const void *)(buffer.bytes + offset);
+        gsize available = (gsize)count - offset - sizeof(*event);
+        if (event->len > available || (event->len && !memchr(event->name, 0, event->len)))
+            return WATCH_LOST;
+        WatchAction next = input_watch_action(input, event);
+        if (next > action) action = next;
+        offset += sizeof(*event) + event->len;
     }
-    return invalidated || count == 0 ||
-           (count < 0 && errno != EAGAIN && errno != EINTR);
+    return action;
 }
 
 /* Even if the final seat equals its old value, an intervening assignment
@@ -1043,11 +1103,18 @@ static void disable_input_readers(SeekeyInput *input)
     memset(input->pressed, 0, sizeof(input->pressed));
     memset(input->reported, 0, sizeof(input->reported));
     input->shift_pending = FALSE;
+    input->caps_lock = input->caps_lock_initialized = FALSE;
+    memset(input->scroll_direction, 0, sizeof(input->scroll_direction));
     if (input->callback) {
         Dispatch reset = { .event = { .reset_display = TRUE } };
         enqueue_dispatch(input, &reset, 0);
     }
     if (input->key_state_callback) dispatch_state(input, SEEKEY_KEY_STATE_RESET, 0);
+}
+
+static void stop_after_monitor_failure(SeekeyInput *input)
+{
+    disable_input_readers(input);
     /* This worker has stopped permanently; prioritize clearing the screen. */
     g_mutex_lock(&input->lock);
     if (input->dispatch_source)
@@ -1098,7 +1165,7 @@ static void run_input_worker(SeekeyInput *input, gint64 retry_interval)
     /* A working watch has no periodic timeout. */
     PollSet set = {0};
     gboolean topology_changed = TRUE, more = FALSE;
-    gboolean pad_failed = FALSE;
+    gboolean pad_failed = FALSE, rescan = FALSE;
     gint64 retry_at = g_get_monotonic_time() + retry_interval;
     const short broken = POLLERR | POLLHUP | POLLNVAL;
 
@@ -1118,7 +1185,7 @@ static void run_input_worker(SeekeyInput *input, gint64 retry_interval)
         if (rc < 0) {
             if (errno == EINTR) continue;
             int reason = errno;
-            disable_input_readers(input);
+            stop_after_monitor_failure(input);
             g_printerr("seekey: input disabled after poll failure: %s\n", g_strerror(reason));
             break;
         }
@@ -1127,34 +1194,72 @@ static void run_input_worker(SeekeyInput *input, gint64 retry_interval)
         if (seat_flags) {
             if ((seat_flags & broken) ||
                 !seekey_input_seat_drain(input->seat, invalidate_seat_reader, input)) {
-                disable_input_readers(input);
+                stop_after_monitor_failure(input);
                 g_printerr("seekey: input seat monitor unavailable; input disabled. "
                            "Reactivate the session or restart Seekey.\n");
                 break;
             }
+        }
+        short watch_flags = set.fds[WATCH_SLOT].revents;
+        if (seat_flags || watch_flags) {
             /* Preserve legitimate buffered unplug tails, but never keep a
              * reader invalidated by an intervening seat assignment. */
             for (guint i = 0; i < set.count; i++) {
                 short flags = set.fds[RAW_SLOT + i].revents;
-                if ((flags & broken) && ((flags & POLLIN) || set.readers[i]->more)) {
+                if ((flags & POLLHUP) && !(flags & POLLNVAL)) {
                     set.readers[i]->retiring = TRUE;
-                    set.readers[i]->more = TRUE;
-                    more = TRUE;
+                    if ((flags & POLLIN) || set.readers[i]->more)
+                        set.readers[i]->more = more = TRUE;
+                }
+            }
+            if (watch_flags) {
+                WatchAction action = (watch_flags & broken) ? WATCH_LOST : drain_input_watch(input);
+                if (action == WATCH_IGNORE && !seat_flags && !rescan) continue;
+                if (action >= WATCH_REOPEN) {
+                    /* UI records have no device provenance. Discard all
+                     * pending output and libinput's shared queue, then
+                     * acquire fresh descriptors under current policy. */
+                    disable_input_readers(input);
+                    pad_failed = more = FALSE;
+                    topology_changed = TRUE;
+                }
+                if (action == WATCH_LOST) {
+                    close(input->watch_fd);
+                    input->watch_fd = -1;
+                    retry_at = g_get_monotonic_time() + retry_interval;
                 }
             }
             if (scan_input_devices(input, &topology_changed)) rebuild_keyboard_state(input);
-            if (topology_changed) continue; /* Poll only the new, verified mapping. */
+            rescan = FALSE;
+            continue; /* Never use readiness sampled before revalidation. */
         }
 
-        gboolean rescan = FALSE;
+        if (input->watch_fd < 0) {
+            if (g_get_monotonic_time() >= retry_at) {
+                setup_input_watch(input);
+                topology_changed = input->watch_fd >= 0;
+                retry_at = g_get_monotonic_time() + retry_interval;
+                if (scan_input_devices(input, &topology_changed)) rebuild_keyboard_state(input);
+            }
+            continue;
+        }
+
+        gboolean served = FALSE, interrupted = FALSE;
         more = FALSE;
         for (guint i = 0; i < set.count; i++) {
             InputDevice *device = set.readers[i];
             short flags = set.fds[RAW_SLOT + i].revents;
             if (!device->more && flags == 0) continue;
-            device->retiring |= (flags & broken) != 0;
+            /* A busy reader may make a control fd ready during its batch.
+             * Recheck before using another reader's old readiness. */
+            if (served && poll(set.fds, PAD_SLOT, 0) != 0) {
+                interrupted = TRUE;
+                break;
+            }
+            served = TRUE;
+            device->retiring |= (flags & POLLHUP) != 0;
             if (!read_device_events(input, device, i >= set.keyboards) ||
-                (device->retiring && !device->more)) {
+                ((device->retiring || (flags & broken)) && !device->more)) {
                 device->active = FALSE;
                 /* A departed reader's Ctrl cannot disclose a later reader's
                  * plain text during the remainder of this poll batch. */
@@ -1166,6 +1271,11 @@ static void run_input_worker(SeekeyInput *input, gint64 retry_interval)
         }
 
         short pad_flags = set.fds[PAD_SLOT].revents;
+        if (interrupted ||
+            (served && (pad_flags || pad_pending) && poll(set.fds, PAD_SLOT, 0) != 0)) {
+            more = TRUE;
+            continue;
+        }
         if (pad_flags || pad_pending) {
             gboolean pad_more = FALSE;
             if (!dispatch_touchpads(input, !pad_failed && (pad_flags & POLLIN),
@@ -1184,25 +1294,9 @@ static void run_input_worker(SeekeyInput *input, gint64 retry_interval)
             }
         }
 
-        short watch_flags = set.fds[WATCH_SLOT].revents;
-        if (watch_flags) {
-            gboolean invalidated = (watch_flags & POLLIN) && drain_input_watch(input->watch_fd);
-            if (invalidated || (watch_flags & broken)) {
-                close(input->watch_fd);
-                input->watch_fd = -1;
-                topology_changed = TRUE;
-            }
-            rescan = TRUE;  /* Includes IN_Q_OVERFLOW and permission changes. */
-        }
-        if (input->watch_fd < 0 &&
-            (watch_flags || g_get_monotonic_time() >= retry_at)) {
-            setup_input_watch(input);
-            topology_changed |= input->watch_fd >= 0;
-            retry_at = g_get_monotonic_time() + retry_interval;
-            rescan = TRUE;
-        }
         if (rescan && scan_input_devices(input, &topology_changed))
             rebuild_keyboard_state(input);
+        rescan = FALSE;
     }
     g_free(set.fds);
     g_free(set.readers);

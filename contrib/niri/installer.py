@@ -13,12 +13,12 @@ import sys
 import tempfile
 
 PORT = Path(__file__).resolve().parent
+# Direct execution uses python -I -S. Allow only our own tree for sibling imports.
+sys.path.append(str(PORT))
+from trust import Refuse, trusted_dir, trusted_file
+
 SOURCE = PORT.parent.parent
 MARKER = 'seekey-stacklife local generations v1\n'
-
-
-class Refuse(Exception):
-    pass
 
 
 def output(*cmd):
@@ -53,13 +53,14 @@ class Layout:
 
     def store(self, create=False):
         marker = self.root/'.seekey-store'
-        if not self.root.is_symlink() and not self.root.exists():
+        if not trusted_dir(self.root, owned=True):
             if not create:
                 return False
-            self.root.mkdir(mode=0o700, parents=True)
-            marker.write_text(MARKER)
-        if (self.root.is_symlink() or not self.root.is_dir() or marker.is_symlink()
-                or not marker.is_file() or marker.read_text() != MARKER):
+            trusted_dir(self.root.parent, create=True)
+            self.root.mkdir(mode=0o700)
+            with marker.open('x') as stream:
+                stream.write(MARKER)
+        if not trusted_file(marker) or marker.read_text() != MARKER:
             raise Refuse(f'Unrecognized installation directory; leaving it alone: {self.root}')
         return True
 
@@ -67,10 +68,12 @@ class Layout:
         name = link(self.current)
         if name is None:
             return None, {}
+        generation = self.root/name
         if (not re.fullmatch(r'generation-[a-zA-Z0-9_-]+', name)
-                or (self.root/name).is_symlink() or not (self.root/name/'build.json').is_file()):
+                or not trusted_dir(generation, owned=True)
+                or not all(trusted_file(generation/rel) for rel in ('build.json', *self.public.values()))):
             raise Refuse(f'Unrecognized selector: {self.current} -> {name}')
-        return name, json.loads((self.root/name/'build.json').read_text())
+        return name, json.loads((generation/'build.json').read_text())
 
     def is_legacy(self):
         return (not self.legacy.is_symlink() and all((self.legacy/p).is_file()
@@ -92,6 +95,7 @@ class Layout:
     def plan(self, adopt, stock=False):
         changes = []
         for path, rel in self.public.items():
+            trusted_dir(path.parent)
             kind = self.classify(path, rel)
             if kind == 'foreign' or (kind == 'legacy' and not adopt):
                 if stock:
@@ -112,7 +116,7 @@ def change_link(path, old, new):
     if new is None:
         path.unlink()
     elif old is None:
-        path.parent.mkdir(parents=True, exist_ok=True)
+        trusted_dir(path.parent, create=True)
         path.symlink_to(new)  # Never replaces a concurrently created file.
     else:
         with tempfile.TemporaryDirectory(dir=path.parent, prefix='.seekey-switch-') as tmp:
@@ -201,9 +205,9 @@ def digest(path):
 
 
 def native_archive(env, root, work, previous):
-    """Remember only concrete local files explicitly selected for rust-skia."""
+    """Give rust-skia a private snapshot; persist only explicitly selected local inputs."""
     url = env.get('SKIA_BINARIES_URL')
-    staged = None
+    snapshot = work/'native-input'
     if url == '':
         del env['SKIA_BINARIES_URL']
         return None
@@ -215,23 +219,33 @@ def native_archive(env, root, work, previous):
         src = Path(url.removeprefix('file://'))
         if not src.is_file():
             return None
-        staged = work/'native-input'
-        shutil.copyfile(src, staged)
-        spec = {'filename': src.name, 'sha256': digest(staged)}
+        shutil.copyfile(src, snapshot)
+        spec = {'filename': src.name, 'sha256': digest(snapshot)}
     elif previous:
         spec = previous
     else:
         return None
     name, sha = spec['filename'], spec['sha256']
-    if name != Path(name).name or not re.fullmatch('[0-9a-f]{64}', sha):
+    if not name or name == '..' or name != Path(name).name or not re.fullmatch('[0-9a-f]{64}', sha):
         raise Refuse('Invalid saved Skia archive identity')
     asset = root/'skia-inputs'/sha/name
-    if staged and not asset.exists():
-        asset.parent.mkdir(parents=True, exist_ok=True)
-        os.link(staged, asset)  # Same private store filesystem; never overwrite.
-    if asset.is_symlink() or not asset.is_file() or digest(asset) != sha:
-        raise Refuse('Saved Skia archive is missing or changed; supply a verified local file or clear SKIA_BINARIES_URL')
-    env['SKIA_BINARIES_URL'] = 'file://' + str(asset)
+    if trusted_file(asset):
+        check = asset  # An explicitly supplied snapshot was already hashed above.
+        if url is None:
+            shutil.copyfile(asset, snapshot)
+            check = snapshot  # Hash the bytes Cargo will use, not the mutable cache.
+        if digest(check) != sha:
+            raise Refuse('Saved Skia archive has changed; supply a verified local file or clear SKIA_BINARIES_URL')
+    elif url is None:
+        raise Refuse('Saved Skia archive is missing; supply a verified local file or clear SKIA_BINARIES_URL')
+    else:
+        trusted_dir(asset.parent, create=True, owned=True)
+        # Publish a complete, separate inode without replacing an existing archive.
+        with tempfile.NamedTemporaryFile(dir=asset.parent) as tmp, snapshot.open('rb') as source:
+            shutil.copyfileobj(source, tmp)
+            tmp.flush()
+            os.link(tmp.name, asset)
+    env['SKIA_BINARIES_URL'] = 'file://' + str(snapshot)
     return spec
 
 
@@ -248,21 +262,41 @@ def snapshot(src, dest):
         shutil.copytree(src/name, dest/name, ignore=shutil.ignore_patterns('*.o', '*~', '*.bak'))
     port = dest/'contrib/niri'
     port.mkdir(parents=True)
-    for name in ('install.sh', 'installer.py', 'prepare.sh', 'stacklife-material.patch', 'README.md'):
+    for name in ('install.sh', 'installer.py', 'trust.py', 'prepare.sh', 'unpack.py', 'stacklife-material.patch', 'README.md'):
         shutil.copy2(src/'contrib/niri'/name, port/name)
     for name in ('src', 'licenses'):
         shutil.copytree(src/'contrib/niri'/name, port/name)
 
 
+def cargo_target(base):
+    # Never execute artifacts inherited from a general-purpose target tree.
+    # Keep incremental builds in a new, dedicated, owner-only subdirectory.
+    trusted_dir(base, create=True, owned=True)
+    target = base/'seekey-private-v1'
+    marker = target/'.seekey-target'
+    try:
+        target.mkdir(mode=0o700)
+    except FileExistsError:
+        trusted_dir(target, owned=True)
+    else:
+        with marker.open('x') as stream:
+            stream.write('seekey cargo target v1\n')
+    if (target.lstat().st_mode & 0o077 or not trusted_file(marker)
+            or marker.read_text() != 'seekey cargo target v1\n'):
+        raise Refuse(f'Unrecognized or non-private Cargo target; use a new empty cache: {target}')
+    return target
+
+
 def cargo_build(src, env, defaults, features):
-    cmd = ['cargo', 'build', '--release', '--locked', '--bin', 'niri', '--message-format=json-render-diagnostics']
+    cmd = ['cargo', 'build', '--manifest-path', str(src/'Cargo.toml'), '--release', '--locked',
+           '--bin', 'niri', '--message-format=json-render-diagnostics']
     if not defaults:
         cmd.append('--no-default-features')
     if features:
         cmd.extend(['--features', features])
     # Use Cargo's actual artifact path (configuration may set a target triple).
     binary = None
-    with subprocess.Popen(cmd, cwd=src, env=env, stdout=subprocess.PIPE, text=True) as proc:
+    with subprocess.Popen(cmd, cwd='/', env=env, stdout=subprocess.PIPE, text=True) as proc:
         for line in proc.stdout:
             msg = json.loads(line)
             if (msg['reason'] == 'compiler-artifact' and msg['target']['name'] == 'niri'
@@ -270,8 +304,9 @@ def cargo_build(src, env, defaults, features):
                 binary = Path(msg['executable'])
         if proc.wait():
             raise Refuse('Cargo build failed; existing installation unchanged')
-    if binary is None:
-        raise Refuse('Cargo did not produce the niri executable')
+    target = Path(env['CARGO_TARGET_DIR'])
+    if binary is None or not binary.is_relative_to(target) or not trusted_file(binary):
+        raise Refuse('Cargo did not produce a trusted niri executable inside its target directory')
     return binary
 
 
@@ -308,9 +343,9 @@ def build(args, layout, previous, recorded):
     defaults = recorded.get('defaults', True) if args.defaults is None else args.defaults
     features = recorded.get('features', '') if args.features is None else args.features
     env = os.environ.copy()
-    env.update(SEEKEY_NIRI_STOCK_VERSION=stock[1],
-               CARGO_TARGET_DIR=str(Path(env.get('CARGO_TARGET_DIR') or layout.cache/'target').absolute()),
-               SEEKEY_NIRI_ARCHIVE_CACHE=str(layout.cache/'archives'))
+    target = str(cargo_target(Path(env.get('CARGO_TARGET_DIR') or layout.cache/'target')))
+    env.update(SEEKEY_NIRI_STOCK_VERSION=stock[1], CARGO_TARGET_DIR=target,
+               CARGO_BUILD_BUILD_DIR=target, SEEKEY_NIRI_ARCHIVE_CACHE=str(layout.cache/'archives'))
     env.pop('NIRI_BUILD_VERSION_STRING', None)
     with tempfile.TemporaryDirectory(prefix='.preparing-', dir=layout.root) as tmp:
         work = Path(tmp)
@@ -321,16 +356,15 @@ def build(args, layout, previous, recorded):
         if not archive and recorded and (rev, sha) == (recorded['revision'], recorded['sha256']):
             archive = layout.root/previous/'upstream.tar.gz'
         env['NIRI_BUILD_COMMIT'] = rev
-        src = work/'niri'
+        prepared = work/'prepared'
+        src = prepared/'src'
         bundle = work/'bundle'
         saved = bundle/'source'
         saved.mkdir(parents=True)
         snapshot(SOURCE, saved)
-        subprocess.run(['bash', saved/'contrib/niri/prepare.sh', src, archive or '-', rev, sha], env=env, check=True)
-        # Preserve the verified source bytes too: an export from Git need not
-        # have the same gzip bytes as codeload, and caches can be purged.
-        verified = archive if archive and archive != '-' else layout.cache/'archives'/f'{sha}.tar.gz'
-        shutil.copy2(verified, bundle/'upstream.tar.gz')
+        subprocess.run(['bash', saved/'contrib/niri/prepare.sh', '--with-archive', prepared,
+                        archive or '-', rev, sha], env=env, check=True)
+        (prepared/'upstream.tar.gz').rename(bundle/'upstream.tar.gz')
         version = stock[1]  # prepare.sh checked the actual source manifest before patching.
         skia = native_archive(env, layout.root, work, recorded.get('skia'))
         binary = cargo_build(src, env, defaults, features)
@@ -401,6 +435,7 @@ def main():
         return
     if os.geteuid() == 0:
         raise Refuse('Run as the desktop user, never root')
+    os.umask(0o077)  # New generation and build-cache contents are private to this desktop user.
     exists = layout.store(create=args.cmd != 'stock')
     # Lock the store directory itself: do not overwrite any user lock file.
     with contextlib.ExitStack() as cleanup:

@@ -52,9 +52,13 @@ double seekey_color_luminance(const GdkRGBA *color);
 gboolean seekey_config_resolve_path(SeekeyConfig *config, int argc, char **argv,
                                     GError **error);
 
-/* Load configuration from `config->config_path`. If the file doesn't
- * exist, returns TRUE with defaults preserved. */
+/* Load a regular, singly linked configuration file (no final symlink).
+ * A missing file preserves defaults. */
 gboolean seekey_config_load(SeekeyConfig *config, GError **error);
+
+/* Read only the saved live-capture privacy floor. NULL without an error
+ * means no setting; the same no-link policy applies as for normal loading. */
+char *seekey_config_read_typing_mode(const char *path, GError **error);
 
 /* Resolve any @matugen references currently held by `config`. Explicit
  * `matugen_path` values are strict; the default cache path is best-effort and

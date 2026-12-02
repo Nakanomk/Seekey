@@ -5,7 +5,7 @@ This directory contains templates for two independent AUR packages:
 - `seekey`: stable releases from immutable GitHub tags
 - `seekey-git`: the latest commit from the `main` branch
 
-The upstream stable release is [v0.3.2](https://github.com/Nakanomk/Seekey/releases/tag/v0.3.2). Check the version in the AUR before installing: package publication is separate from the GitHub release. Neither package installs the optional niri port.
+The upstream stable release is [v0.3.3](https://github.com/Nakanomk/Seekey/releases/tag/v0.3.3). Check the version in the AUR before installing: package publication is separate from the GitHub release. Neither package installs the optional niri port.
 
 Each subdirectory becomes its own AUR Git repository. Do not push the whole
 upstream Seekey repository to AUR.
@@ -14,42 +14,33 @@ upstream Seekey repository to AUR.
 
 1. Create an account at <https://aur.archlinux.org>.
 2. Add your SSH public key under **My Account > SSH Public Key**.
-3. Install the packaging tools:
-
-   ```sh
-   sudo pacman -S --needed base-devel git namcap pacman-contrib
-   ```
+3. Use an unprivileged packaging environment with `base-devel`, `git`, `namcap`, `pacman-contrib` and the package dependencies available.
 
 ## Publish the stable `seekey` package
 
-For a stable release, commit and push the release code first, then create the
-immutable tag (set `version` to the release you are publishing):
+For a new upstream tag, set `pkgver` to that release and reset `pkgrel=1`
+once the archive and its SHA-256 are available. For packaging-only changes
+to an existing release, keep the tag and checksum and increment `pkgrel`.
+Build in a clean staging directory containing only `PKGBUILD`, `.SRCINFO`
+and `seekey.install` copied from `packaging/aur/seekey`:
 
 ```sh
-version=0.3.2
-git tag -a "v$version" -m "Seekey $version"
-git push origin main "v$version"
-```
-
-After GitHub exposes the tag archive, set `pkgver` to the version without `v`, reset `pkgrel=1`,
-generate the archive checksum, build, test, and regenerate `.SRCINFO`:
-
-```sh
-cd packaging/aur/seekey
-updpkgsums
+makepkg --verifysource
 makepkg --cleanbuild
 namcap PKGBUILD seekey-*.pkg.tar.zst
 makepkg --printsrcinfo > .SRCINFO
 ```
 
-Create the AUR package repository on first push:
+For publication, copy only these three files and remove the retired **tracked
+packaging input** from the AUR clone (not a file on the installed system):
 
 ```sh
 git clone ssh://aur@aur.archlinux.org/seekey.git /tmp/seekey-aur
-cp PKGBUILD .SRCINFO seekey.install 70-seekey-input.rules /tmp/seekey-aur/
+cp PKGBUILD .SRCINFO seekey.install /tmp/seekey-aur/
 cd /tmp/seekey-aur
-git add PKGBUILD .SRCINFO seekey.install 70-seekey-input.rules
-git commit -m "Update seekey to $version"
+git rm --ignore-unmatch -- 70-seekey-input.rules
+git add PKGBUILD .SRCINFO seekey.install
+git commit -m "Stop granting raw input access in seekey packaging"
 git push
 ```
 
@@ -60,11 +51,12 @@ new tag archive exists and `updpkgsums` can record its real SHA-256.
 ## Publish the rolling `seekey-git` package
 
 The VCS source intentionally and correctly uses `SKIP`; a moving Git checkout
-has no fixed archive checksum. Build once so `pkgver()` writes the current
-generated version, then regenerate `.SRCINFO`:
+has no fixed archive checksum. In a separate clean staging directory containing
+only `PKGBUILD`, `.SRCINFO` and `seekey.install` from `packaging/aur/seekey-git`,
+build once so `pkgver()` writes the current generated version, then regenerate
+`.SRCINFO`:
 
 ```sh
-cd packaging/aur/seekey-git
 makepkg --cleanbuild
 namcap PKGBUILD seekey-git-*.pkg.tar.zst
 makepkg --printsrcinfo > .SRCINFO
@@ -74,9 +66,10 @@ Push it to a separate AUR repository:
 
 ```sh
 git clone ssh://aur@aur.archlinux.org/seekey-git.git /tmp/seekey-git-aur
-cp PKGBUILD .SRCINFO seekey.install 70-seekey-input.rules /tmp/seekey-git-aur/
+cp PKGBUILD .SRCINFO seekey.install /tmp/seekey-git-aur/
 cd /tmp/seekey-git-aur
-git add PKGBUILD .SRCINFO seekey.install 70-seekey-input.rules
+git rm --ignore-unmatch -- 70-seekey-input.rules
+git add PKGBUILD .SRCINFO seekey.install
 git commit -m "Update seekey-git packaging"
 git push
 ```
@@ -95,18 +88,39 @@ For each subsequent stable release:
 3. Set the new `pkgver` and reset `pkgrel=1` in `seekey/PKGBUILD`.
 4. Run `updpkgsums`, `makepkg --cleanbuild`, `namcap`, and regenerate
    `.SRCINFO`.
-5. Copy all four packaging files into the existing AUR repo, commit, and push.
+5. Copy `PKGBUILD`, `.SRCINFO` and `seekey.install` into the existing AUR repo, review, commit, and push.
 
 Increment `pkgrel` only for packaging-only changes to the same upstream
 version.
 
 ## Input permissions on Arch
 
-Both AUR packages install `70-seekey-input.rules` under
-`/usr/lib/udev/rules.d`. The rule tags input event devices with `uaccess`, so
-systemd-logind grants an ACL to the active local login session. It also keeps
-group `input` with mode `0660` as a compatibility fallback.
+Neither package installs a udev rule, changes device ACLs, or adds users to
+groups. Live input needs **both** independently authorized read access to
+input event devices and a local, active, unlocked login1 session belonging to
+the same user on the device's seat. A lock must be reported to login1.
+These checks constrain Seekey, not other processes running as that user.
+If the OS has not granted access, installation does not enable live input;
+the settings editor and its synthetic preview do not need raw devices.
 
-Prefer the active-session ACL. Persistent `input` group membership can let **other processes** under that account read keyboards and mice outside the graphical session; it is not a routine installation step.
+### Upgrading from the old rule
 
-On current `main`, file access alone does not authorize Seekey to capture. systemd-logind or elogind must identify a local, active, unlocked session belonging to the same user, and the device must belong to its seat. The `input` group cannot override these checks. A lock must be reported to login1; Seekey cannot detect password fields. See [Installation](https://github.com/Nakanomk/Seekey/wiki/Installation) for permission options and [Configuration](https://github.com/Nakanomk/Seekey/wiki/Configuration) for display privacy.
+- Pacman automatically removes the old package-owned
+  `/usr/lib/udev/rules.d/70-seekey-input.rules` when upgrading to a package
+  without it. Upgrading the package does not retroactively change what an
+  installer from a v0.3.2 or earlier source archive does.
+- Pacman does not remove local rules. If a source installer was also used,
+  review `/etc/udev/rules.d/70-seekey-input.rules` and the older
+  `/etc/udev/rules.d/99-seekey.rules`. Remove a local rule only after
+  confirming it is the unmodified obsolete Seekey rule; a filename alone
+  does not establish ownership. Leave administrator policy in place.
+- Removing a rule prevents future grants **by that rule**. It need not clear
+  ACLs on existing device nodes; even removing an ACL does not revoke input
+  handles already open in other processes. A udev reload or restarting Seekey
+  does not close those handles. After obsolete rules are gone, reboot to close
+  them and recreate the devices using current policy. Independent OS rules,
+  group memberships and other administrator grants still apply.
+
+See [Installation](https://github.com/Nakanomk/Seekey/wiki/Installation) and
+[Configuration](https://github.com/Nakanomk/Seekey/wiki/Configuration) for
+session checks and display privacy.

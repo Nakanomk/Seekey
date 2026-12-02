@@ -2,10 +2,17 @@
 #include "config.h"
 #include "runtime_lock.h"
 
+#include <errno.h>
+#include <poll.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 
 #define OVERLAY_NAME "dev.seekey"
 #define OVERLAY_PATH "/dev/seekey"
+#define OVERLAY_LOCK "seekey-overlay.lock"
 #define PRIVACY_ACTION "tighten-privacy"
 #define BUS_TIMEOUT_MS 2000
 
@@ -28,6 +35,128 @@ static gboolean get_owner(GDBusConnection *bus, char **owner, GError **error)
     }
     g_variant_get(reply, "(s)", owner);
     return TRUE;
+}
+
+/* Pin one process for the entire operation, including Start's registration
+ * and mapping wait. A numeric PID alone can be recycled between polls. */
+typedef struct {
+    pid_t pid;
+    int fd;
+    gboolean needs_bus_binding;
+} OverlayTarget;
+
+static void clear_target(OverlayTarget *target)
+{
+    if (target->fd >= 0) close(target->fd);
+}
+G_DEFINE_AUTO_CLEANUP_CLEAR_FUNC(OverlayTarget, clear_target)
+
+static gboolean pin_process(OverlayTarget *target, pid_t pid, GError **error)
+{
+    target->pid = pid;
+#ifdef SYS_pidfd_open
+    target->fd = syscall(SYS_pidfd_open, pid, 0);
+#else
+    errno = ENOSYS;
+#endif
+    if (target->fd >= 0) return TRUE;
+    g_set_error(error, G_IO_ERROR, g_io_error_from_errno(errno),
+                _("Cannot verify the overlay process: %s"), g_strerror(errno));
+    return FALSE;
+}
+
+static gboolean pin_holder(OverlayTarget *target, GError **error)
+{
+    pid_t pid;
+    return seekey_runtime_lock_holder(OVERLAY_LOCK, &pid, error) &&
+           pin_process(target, pid, error);
+}
+
+static gboolean target_alive(const OverlayTarget *target, int wait_ms, GError **error)
+{
+    struct pollfd pfd = { .fd = target->fd, .events = POLLIN };
+    int result;
+    do result = poll(&pfd, 1, wait_ms); while (result < 0 && errno == EINTR);
+    if (result == 0) return TRUE;
+    g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_CLOSED,
+                        _("The overlay process is no longer verifiable."));
+    return FALSE;
+}
+
+/* Numeric bus credentials are local to the broker's PID namespace. Do
+ * not compare them with local lock/child PIDs across transports or namespaces. */
+static gboolean local_bus_namespace(GDBusConnection *bus)
+{
+    GIOStream *stream = g_dbus_connection_get_stream(bus);
+    if (!G_IS_SOCKET_CONNECTION(stream)) return FALSE;
+    GSocket *socket = g_socket_connection_get_socket(G_SOCKET_CONNECTION(stream));
+    if (g_socket_get_family(socket) != G_SOCKET_FAMILY_UNIX) return FALSE;
+    struct ucred peer;
+    socklen_t size = sizeof(peer);
+    if (getsockopt(g_socket_get_fd(socket), SOL_SOCKET, SO_PEERCRED, &peer, &size) ||
+        size != sizeof(peer) || peer.pid <= 0) return FALSE;
+    char path[64];
+    g_snprintf(path, sizeof(path), "/proc/%d/ns/pid", peer.pid);
+    struct stat ours, theirs;
+    return stat("/proc/self/ns/pid", &ours) == 0 && stat(path, &theirs) == 0 &&
+           ours.st_dev == theirs.st_dev && ours.st_ino == theirs.st_ino;
+}
+
+/* A bus unique name cannot be reassigned during the life of a connection.
+ * Use the bus daemon's peer credential, not identity supplied by an action. */
+static gboolean bind_owner(GDBusConnection *bus, const char *owner,
+                           OverlayTarget *target, GError **error)
+{
+    if (!local_bus_namespace(bus)) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
+                            _("Cannot verify a local session bus in the overlay's PID namespace."));
+        return FALSE;
+    }
+    g_autoptr(GUnixFDList) fds = NULL;
+    g_autoptr(GVariant) reply = g_dbus_connection_call_with_unix_fd_list_sync(
+        bus, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+        "GetConnectionCredentials", g_variant_new("(s)", owner), G_VARIANT_TYPE("(a{sv})"),
+        G_DBUS_CALL_FLAGS_NO_AUTO_START, BUS_TIMEOUT_MS, NULL, &fds, NULL, error);
+    if (!reply) return FALSE;
+    g_autoptr(GVariant) credentials = g_variant_get_child_value(reply, 0);
+    guint32 pid, uid;
+    if (g_variant_lookup(credentials, "ProcessID", "u", &pid) && pid == (guint32)target->pid &&
+        g_variant_lookup(credentials, "UnixUserID", "u", &uid) && uid == geteuid()) {
+        /* A newer broker also pins the connecting process. Reject credentials
+         * retained on an inherited connection after that process exited. */
+        gint32 index;
+        if (!g_variant_lookup(credentials, "ProcessFD", "h", &index)) {
+            target->needs_bus_binding = TRUE;
+            return TRUE;
+        }
+        int count = 0;
+        const int *list = fds ? g_unix_fd_list_peek_fds(fds, &count) : NULL;
+        if (index >= 0 && index < count) {
+            const OverlayTarget peer = { .pid = pid, .fd = list[index] };
+            return target_alive(&peer, 0, error);
+        }
+    }
+    g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED,
+                        _("The session bus owner is not the expected overlay process."));
+    return FALSE;
+}
+
+static gboolean verify_target(GDBusConnection *bus, const char *owner,
+                              const OverlayTarget *target, GError **error)
+{
+    g_autofree char *current = NULL;
+    pid_t pid;
+    if (!get_owner(bus, &current, error) ||
+        !seekey_runtime_lock_holder(OVERLAY_LOCK, &pid, error)) return FALSE;
+    if (pid == target->pid && g_strcmp0(current, owner) == 0) {
+        if (target->needs_bus_binding &&
+            !seekey_runtime_lock_matches_bus(OVERLAY_LOCK, bus, owner, pid, error))
+            return FALSE;
+        return target_alive(target, 0, error);
+    }
+    g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_CLOSED,
+                        _("The running overlay changed during confirmation."));
+    return FALSE;
 }
 
 static GVariant *action_call(GDBusConnection *bus, const char *owner,
@@ -90,12 +219,14 @@ static Mode describe_privacy(GDBusConnection *bus, const char *owner, GError **e
 }
 
 static Mode confirm_privacy(GDBusConnection *bus, const char *owner,
-                            const char *requested, GError **error)
+                            const OverlayTarget *target, const char *requested, GError **error)
 {
+    if (!verify_target(bus, owner, target, error)) return MODE_UNKNOWN;
     Mode actual = describe_privacy(bus, owner, error);
     if (actual == MODE_UNKNOWN) return MODE_UNKNOWN;
     Mode floor = seekey_privacy_rank(requested);
     if (actual < floor) {
+        if (!verify_target(bus, owner, target, error)) return MODE_UNKNOWN;
         if (!activate(bus, owner, PRIVACY_ACTION, requested, error)) return MODE_UNKNOWN;
         /* Activate itself can return success for an ignored action. */
         actual = describe_privacy(bus, owner, error);
@@ -106,14 +237,7 @@ static Mode confirm_privacy(GDBusConnection *bus, const char *owner,
             return MODE_UNKNOWN;
         }
     }
-    g_autofree char *current = NULL;
-    if (!get_owner(bus, &current, error)) return MODE_UNKNOWN;
-    if (g_strcmp0(owner, current) != 0) {
-        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_CLOSED,
-                            _("The running overlay changed during confirmation."));
-        return MODE_UNKNOWN;
-    }
-    return actual;
+    return verify_target(bus, owner, target, error) ? actual : MODE_UNKNOWN;
 }
 
 static const char *notify_privacy(const char *requested)
@@ -126,10 +250,13 @@ static const char *notify_privacy(const char *requested)
     if (bus && get_owner(bus, &owner, &error)) {
         if (!owner) {
             gboolean locked;
-            if (seekey_runtime_lock_query("seekey-overlay.lock", &locked, &error) && !locked)
+            if (seekey_runtime_lock_query(OVERLAY_LOCK, &locked, &error) && !locked)
                 return _("No running overlay to update.");
         } else {
-            Mode actual = confirm_privacy(bus, owner, requested, &error);
+            g_auto(OverlayTarget) target = { .fd = -1 };
+            Mode actual = MODE_UNKNOWN;
+            if (pin_holder(&target, &error) && bind_owner(bus, owner, &target, &error))
+                actual = confirm_privacy(bus, owner, &target, requested, &error);
             if (actual == MODE_MASKED) return _("Live typing: masked.");
             if (actual == MODE_OFF) return g_str_equal(requested, "off")
                 ? _("Live typing: off.") : _("Live typing: off. Restart to relax privacy.");
@@ -158,6 +285,9 @@ gboolean seekey_editor_save(SeekeyConfig *config, const char *save_as, char **no
             g_strlcpy(config->config_path, path, sizeof(config->config_path));
         if (seekey_config_save(config, &error)) {
             if (save_as) config->explicit_config = TRUE;
+            /* The first check may have found no owner while an overlay was
+             * starting. Only a check after the atomic save is a live receipt. */
+            live = notify_privacy(config->typing_display);
             *notice = g_strdup_printf(_("Saved. %s"), live);
             return TRUE;
         }
@@ -167,7 +297,12 @@ gboolean seekey_editor_save(SeekeyConfig *config, const char *save_as, char **no
     return FALSE;
 }
 
-static gboolean spawn_overlay(const SeekeyConfig *config, GError **error)
+static void child_reaped(GPid pid, int status, gpointer data)
+{
+    g_spawn_close_pid(pid);
+}
+
+static gboolean spawn_overlay(const SeekeyConfig *config, OverlayTarget *target, GError **error)
 {
     if (config->explicit_config && !g_file_test(config->config_path, G_FILE_TEST_EXISTS)) {
         g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND,
@@ -194,13 +329,20 @@ static gboolean spawn_overlay(const SeekeyConfig *config, GError **error)
     }
     /* A file tightened since the editor opened must win over a stale menu
      * value. Do not pass --typing-display, which would override the file. */
-    g_autoptr(GSubprocessLauncher) launcher = g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_NONE);
+    g_auto(GStrv) env = g_get_environ();
     if (g_str_equal(config->typing_display, "full"))
-        g_subprocess_launcher_unsetenv(launcher, "SEEKEY_MENU_PRIVACY_FLOOR");
+        env = g_environ_unsetenv(env, "SEEKEY_MENU_PRIVACY_FLOOR");
     else
-        g_subprocess_launcher_setenv(launcher, "SEEKEY_MENU_PRIVACY_FLOOR", config->typing_display, TRUE);
-    g_autoptr(GSubprocess) child = g_subprocess_launcher_spawnv(launcher, argv, error);
-    return child != NULL;
+        env = g_environ_setenv(env, "SEEKEY_MENU_PRIVACY_FLOOR", config->typing_display, TRUE);
+    /* Retain the actual child (including a zombie on early exit) until the
+     * pidfd has been obtained. A launcher which reaps asynchronously would
+     * leave a PID reuse window here. Then let GLib collect its exit status. */
+    GPid pid;
+    if (!g_spawn_async(NULL, (char **)argv, env, G_SPAWN_DO_NOT_REAP_CHILD,
+                       NULL, NULL, &pid, error)) return FALSE;
+    gboolean pinned = pin_process(target, pid, error);
+    g_child_watch_add(pid, child_reaped, NULL);
+    return pinned;
 }
 
 gboolean seekey_editor_start_overlay(const SeekeyConfig *config, GError **error)
@@ -209,18 +351,18 @@ gboolean seekey_editor_start_overlay(const SeekeyConfig *config, GError **error)
     if (!bus) return FALSE;
     g_autofree char *owner = NULL;
     if (!get_owner(bus, &owner, error)) return FALSE;
-    if (!owner) {
-        gboolean locked;
-        if (!seekey_runtime_lock_query("seekey-overlay.lock", &locked, error)) return FALSE;
-        if (!locked && !spawn_overlay(config, error)) return FALSE;
-    }
+    g_auto(OverlayTarget) target = { .fd = -1 };
+    gboolean locked = TRUE;
+    if (!owner && !seekey_runtime_lock_query(OVERLAY_LOCK, &locked, error)) return FALSE;
+    if (locked ? !pin_holder(&target, error) : !spawn_overlay(config, &target, error)) return FALSE;
+    if (owner && !bind_owner(bus, owner, &target, error)) return FALSE;
     /* Neither a successful spawn nor a held lock is a positive acknowledgement.
      * Wait for registration and mapping only during an explicit Start. */
     gint64 until = g_get_monotonic_time() + 3 * G_TIME_SPAN_SECOND;
     do {
         g_autoptr(GError) pending = NULL;
         if (owner) {
-            if (confirm_privacy(bus, owner, config->typing_display, &pending) != MODE_UNKNOWN)
+            if (confirm_privacy(bus, owner, &target, config->typing_display, &pending) != MODE_UNKNOWN)
                 return TRUE;
             if (!g_error_matches(pending, G_IO_ERROR, G_IO_ERROR_PENDING)) {
                 g_propagate_prefixed_error(error, g_steal_pointer(&pending),
@@ -228,9 +370,11 @@ gboolean seekey_editor_start_overlay(const SeekeyConfig *config, GError **error)
                 return FALSE;
             }
         }
-        g_usleep(50 * 1000);
-        g_clear_pointer(&owner, g_free);
-        if (!get_owner(bus, &owner, error)) return FALSE;
+        if (!target_alive(&target, 50, error)) return FALSE;
+        if (!owner) {
+            if (!get_owner(bus, &owner, error)) return FALSE;
+            if (owner && !bind_owner(bus, owner, &target, error)) return FALSE;
+        }
     } while (g_get_monotonic_time() < until);
     g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_TIMED_OUT,
                         _("No mapped overlay confirmed startup. Check the session and configuration."));
@@ -246,8 +390,11 @@ gboolean seekey_editor_request_stop(GError **error)
         g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND, _("No overlay on the session bus."));
         return FALSE;
     }
+    g_auto(OverlayTarget) target = { .fd = -1 };
+    if (!pin_holder(&target, error) || !bind_owner(bus, owner, &target, error) ||
+        !verify_target(bus, owner, &target, error)) return FALSE;
     g_autoptr(GVariant) desc = action_call(bus, owner, "Describe",
         g_variant_new("(s)", "quit-overlay"), G_VARIANT_TYPE("((bgav))"), error);
-    if (!desc) return FALSE;
+    if (!desc || !verify_target(bus, owner, &target, error)) return FALSE;
     return activate(bus, owner, "quit-overlay", NULL, error);
 }

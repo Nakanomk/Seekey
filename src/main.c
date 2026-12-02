@@ -241,7 +241,7 @@ static void populate_preview_bubbles(AppState *state)
     const char *samples[3] = {0};
     gboolean typing_samples[3] = {0};
     guint sample_count = 0;
-    samples[sample_count++] = "Ctrl + K";
+    samples[sample_count++] = g_str_equal(state->config.typing_display, "full") ? "Ctrl + K" : "Ctrl + F2";
     const char *typing = seekey_typing_display_text(&state->config, "seekey");
     if (typing != NULL) {
         typing_samples[sample_count] = TRUE;
@@ -308,7 +308,7 @@ static gboolean bongo_preview_tick(gpointer user_data)
     };
     guint step = state->bongo_preview_step++ % G_N_ELEMENTS(events);
     if (events[step].change == SEEKEY_KEY_STATE_RESET ||
-        !seekey_key_is_private_typing(&state->config, events[step].code, 0))
+        !seekey_key_is_private_typing(&state->config, events[step].code))
         on_bongo_key_state(events[step].change, events[step].code, state);
     return G_SOURCE_CONTINUE;
 }
@@ -368,10 +368,19 @@ static void remember_last_event(AppState *state, const KeyEventMessage *event)
     refresh_bubble(state->last_bubble, g_get_monotonic_time());
 }
 
+enum { TYPING_GROUP_BYTES = 256 };
+
 static void append_typing(AppState *state, const char *text)
 {
+    gboolean full = state->typing ? state->typing_text != NULL
+                                  : g_str_equal(state->config.typing_display, "full");
+    gsize length = full ? strlen(text) : 0;
+    if (state->typing && full && state->typing_text->len + length > TYPING_GROUP_BYTES) {
+        /* Start a new bubble at a complete key, not in the middle of UTF-8. */
+        flush_pending_typing(state, FALSE);
+        discard_typing_group(state);
+    }
     if (!state->typing) {
-        gboolean full = strcmp(state->config.typing_display, "full") == 0;
         GtkWidget *widget = seekey_bubble_label_new(full ? "" : text);
         if (state->config.typing_max_width) {
             guint chars = state->config.typing_max_width * 10 / (state->config.key_font_px * 6);
@@ -382,7 +391,7 @@ static void append_typing(AppState *state, const char *text)
         state->typing = append_bubble(state, widget);
         if (full) state->typing_text = g_string_new(NULL);
     }
-    if (state->typing_text) g_string_append(state->typing_text, text);
+    if (state->typing_text) g_string_append_len(state->typing_text, text, length);
     if (!state->typing_flush_source_id)
         state->typing_flush_source_id = g_idle_add_full(G_PRIORITY_HIGH_IDLE, flush_typing,
                                                         state, NULL);
@@ -593,21 +602,44 @@ static void privacy_action_requested(GSimpleAction *action, GVariant *value, gpo
     tighten_privacy(data, g_variant_get_string(value, NULL));
 }
 
+static void apply_saved_privacy(AppState *state, const char *path)
+{
+    g_autoptr(GError) error = NULL;
+    g_autofree char *mode = seekey_config_read_typing_mode(path, &error);
+    if (error || (mode && seekey_privacy_rank(mode) < 0))
+        tighten_privacy(state, "off");
+    else if (mode)
+        tighten_privacy(state, mode);
+}
+
 static void privacy_file_changed(GFileMonitor *monitor, GFile *file, GFile *other,
                                  GFileMonitorEvent event, gpointer data)
 {
-    if (event != G_FILE_MONITOR_EVENT_CREATED && event != G_FILE_MONITOR_EVENT_CHANGES_DONE_HINT)
+    if (event != G_FILE_MONITOR_EVENT_CHANGED && event != G_FILE_MONITOR_EVENT_CREATED &&
+        event != G_FILE_MONITOR_EVENT_CHANGES_DONE_HINT && event != G_FILE_MONITOR_EVENT_ATTRIBUTE_CHANGED)
         return;
     g_autofree char *path = g_file_get_path(file);
-    g_autoptr(GKeyFile) keyfile = g_key_file_new();
-    g_autoptr(GError) error = NULL;
-    if (!g_key_file_load_from_file(keyfile, path, G_KEY_FILE_NONE, &error)) {
-        if (!g_error_matches(error, G_FILE_ERROR, G_FILE_ERROR_NOENT))
-            tighten_privacy(data, "off");
+    apply_saved_privacy(data, path);
+}
+
+static void watch_privacy_before_capture(AppState *state)
+{
+    g_autofree char *fallback = NULL;
+    const char *path = state->config.config_path;
+    if (!*path) {
+        fallback = seekey_default_save_path();
+        path = fallback;
+    }
+    g_autoptr(GFile) file = g_file_new_for_path(path);
+    state->privacy_monitor = g_file_monitor_file(file, G_FILE_MONITOR_NONE, NULL, NULL);
+    if (!state->privacy_monitor) {
+        tighten_privacy(state, "off");
         return;
     }
-    g_autofree char *mode = g_key_file_get_string(keyfile, "general", "typing-display", NULL);
-    if (mode) tighten_privacy(data, seekey_privacy_rank(mode) < 0 ? "off" : mode);
+    g_signal_connect(state->privacy_monitor, "changed", G_CALLBACK(privacy_file_changed), state);
+    /* The singleton is already held. Writes before registration are covered
+     * by this read; later writes by the monitor and the editor's live check. */
+    apply_saved_privacy(state, path);
 }
 
 static void palette_changed(GFileMonitor *monitor, GFile *file, GFile *other,
@@ -779,21 +811,20 @@ static void activate(GtkApplication *app, gpointer user_data)
     if (!state->config.preview_child) {
         /* A permanent input-group grant is not evidence that this login is
          * active. Start with no device handles until login1 attests the seat. */
+        watch_privacy_before_capture(state);
         state->session = seekey_session_guard_new(session_changed, state);
         g_print(_("seekey: input waits for login1 to verify an active, unlocked local session\n"));
-        g_autofree char *default_path = NULL;
-        const char *path = state->config.config_path;
-        if (!*path) {
-            default_path = seekey_default_save_path();
-            path = default_path;
-        }
-        g_autoptr(GFile) file = g_file_new_for_path(path);
-        state->privacy_monitor = g_file_monitor_file(file, G_FILE_MONITOR_NONE, NULL, NULL);
-        if (state->privacy_monitor)
-            g_signal_connect(state->privacy_monitor, "changed", G_CALLBACK(privacy_file_changed), state);
     }
 
     gtk_window_present(GTK_WINDOW(window));
+}
+
+static void bind_overlay_bus(GApplication *app, gpointer data)
+{
+    AppState *state = data;
+    GDBusConnection *bus = g_application_get_dbus_connection(app);
+    if (bus && !seekey_runtime_lock_bind_bus(state->runtime_lock, bus))
+        g_printerr("seekey: could not bind overlay lock to its session bus\n");
 }
 
 static void quit_overlay_action(GSimpleAction *action, GVariant *parameter,
@@ -1066,6 +1097,7 @@ int main(int argc, char **argv)
         state.config.preview_child ? G_APPLICATION_NON_UNIQUE
                                    : G_APPLICATION_DEFAULT_FLAGS);
     if (!state.config.preview_child) {
+        g_signal_connect(app, "startup", G_CALLBACK(bind_overlay_bus), &state);
         const GActionEntry actions[] = {
             {"quit-overlay", quit_overlay_action, NULL, NULL, NULL},
         };

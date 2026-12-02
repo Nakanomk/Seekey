@@ -13,5 +13,5 @@ gboolean seekey_editor_save(SeekeyConfig *config, const char *save_as,
 /* Start (or find) the mapped overlay and confirm its privacy floor. */
 gboolean seekey_editor_start_overlay(const SeekeyConfig *config, GError **error);
 
-/* Request quit only from the existing session-bus owner. */
+/* Request quit only from the session-bus owner holding the overlay lock. */
 gboolean seekey_editor_request_stop(GError **error);
