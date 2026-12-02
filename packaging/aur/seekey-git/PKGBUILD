@@ -1,8 +1,8 @@
 # Maintainer: Nakanomk <56832666+Nakanomk@users.noreply.github.com>
 
 pkgname=seekey-git
-pkgver=0.3.2.r48.g1486822
-pkgrel=2
+pkgver=0.3.3.r50.gb7c91d6
+pkgrel=1
 pkgdesc='Wayland keyboard visualizer with floating key bubbles (git version)'
 arch=('x86_64')
 url='https://github.com/Nakanomk/Seekey'
