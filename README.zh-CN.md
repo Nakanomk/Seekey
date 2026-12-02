@@ -13,7 +13,7 @@
 ![Language: C](https://img.shields.io/badge/Language-C-00599C.svg)
 ![Platform: Linux](https://img.shields.io/badge/Platform-Linux%20%2F%20Wayland-FCC624.svg)
 ![GTK4](https://img.shields.io/badge/GTK-4-7FE7FE.svg)
-![Version](https://img.shields.io/badge/version-0.3.1-44cc11.svg)
+![Version](https://img.shields.io/badge/version-0.3.2-44cc11.svg)
 <!-- ALL-CONTRIBUTORS-BADGE:START - Do not remove or modify this section -->
 [![All Contributors](https://img.shields.io/badge/all_contributors-3-orange.svg?style=flat-square)](#contributors-)
 <!-- ALL-CONTRIBUTORS-BADGE:END -->
@@ -28,7 +28,7 @@
 
 录屏或现场演示时，Seekey 可以在不抢键盘焦点的情况下显示最近的快捷键。气泡可以加上点击和滚动；不想显示文字时，也可以让 Bongo Cat 在屏幕上按键。
 
-**版本范围**：本页和 Wiki 介绍当前 `main`。最新正式版是 [v0.3.1](https://github.com/Nakanomk/Seekey/releases/tag/v0.3.1)；稳定包不一定包含下文的功能。
+**正式版**：[v0.3.2](https://github.com/Nakanomk/Seekey/releases/tag/v0.3.2) 已包含下列功能。Wiki 跟随 `main` 更新；发行版软件包可能晚于上游。
 
 ## 安装或从源码运行
 
@@ -50,7 +50,7 @@ make
 
 终端编辑器用 `--config-tui`。`--config PATH` 优先于 `--xdg`；两者都不传时，只读取工作目录中已有的 `seekey.ini`，否则使用内置默认值。安装后用 `seekey --xdg` 启动浮层，即可与桌面菜单共用配置。
 
-## 当前 main 的功能
+## 主要功能
 
 - **气泡与猫。** `--show-mouse` 在气泡中加入鼠标按键、触控板轻点和滚动，不显示指针移动。`--visual-mode bongocat` 在固定 US 字样的 105 键键盘上显示按住的键。[配置指南](https://github.com/Nakanomk/Seekey/wiki/Configuration.zh-CN) 解释输入合并、猫爪选择与内置键位映射的限制。
 - **胶囊配色与轮廓。** `swap-accent-edge` 交换填充与描边，也会改变玻璃色调。普通气泡和占位气泡分别按各自的填充选字色：对比足够时保留主题字色，否则用浅字或深字。可用 `foreground` 和 `placeholder-foreground` 分别固定字色。平面和光学气泡默认都是 `key-radius=auto`；数值 `0` 到 `80` 只改平面圆角。

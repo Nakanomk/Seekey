@@ -5,7 +5,7 @@ This directory contains templates for two independent AUR packages:
 - `seekey`: stable releases from immutable GitHub tags
 - `seekey-git`: the latest commit from the `main` branch
 
-The current release is [v0.3.1](https://github.com/Nakanomk/Seekey/releases/tag/v0.3.1). The upstream README and Wiki describe `main`, not a promise that the tagged `seekey` package includes those features. Neither package installs the optional niri port.
+The upstream stable release is [v0.3.2](https://github.com/Nakanomk/Seekey/releases/tag/v0.3.2). Check the version in the AUR before installing: package publication is separate from the GitHub release. Neither package installs the optional niri port.
 
 Each subdirectory becomes its own AUR Git repository. Do not push the whole
 upstream Seekey repository to AUR.
@@ -26,7 +26,7 @@ For a stable release, commit and push the release code first, then create the
 immutable tag (set `version` to the release you are publishing):
 
 ```sh
-version=0.3.1
+version=0.3.2
 git tag -a "v$version" -m "Seekey $version"
 git push origin main "v$version"
 ```

@@ -14,7 +14,7 @@ without breaking your flow.
 ![Language: C](https://img.shields.io/badge/Language-C-00599C.svg)
 ![Platform: Linux](https://img.shields.io/badge/Platform-Linux%20%2F%20Wayland-FCC624.svg)
 ![GTK4](https://img.shields.io/badge/GTK-4-7FE7FE.svg)
-![Version](https://img.shields.io/badge/version-0.3.1-44cc11.svg)
+![Version](https://img.shields.io/badge/version-0.3.2-44cc11.svg)
 <!-- ALL-CONTRIBUTORS-BADGE:START - Do not remove or modify this section -->
 [![All Contributors](https://img.shields.io/badge/all_contributors-3-orange.svg?style=flat-square)](#contributors-)
 <!-- ALL-CONTRIBUTORS-BADGE:END -->
@@ -29,7 +29,7 @@ without breaking your flow.
 
 Seekey puts recent shortcuts on screen without taking keyboard focus. Use it for a screencast or a live tutorial: show key bubbles, optionally include clicks and scrolling, or let a Bongo Cat play the keyboard instead.
 
-**Version scope:** this README and the Wiki describe `main`. The latest tagged release is [v0.3.1](https://github.com/Nakanomk/Seekey/releases/tag/v0.3.1); installing the stable package does not give you every feature below.
+**Stable release:** [v0.3.2](https://github.com/Nakanomk/Seekey/releases/tag/v0.3.2) includes the features below. The Wiki follows `main`; distribution packages may lag behind the upstream release.
 
 ## Install or build
 
@@ -51,7 +51,7 @@ make
 
 Use `--config-tui` for a terminal editor. `--config PATH` takes precedence over `--xdg`; without either, Seekey reads `./seekey.ini` if present, otherwise its built-in defaults. Use `seekey --xdg` for an installed overlay that shares the desktop menu's config.
 
-## On current main
+## Features
 
 - **Bubbles or cat.** `--show-mouse` adds mouse buttons, touchpad taps and scrolling to bubbles, not pointer motion. `--visual-mode bongocat` shows held keys on a fixed 105-position US keyboard. See [Configuration](https://github.com/Nakanomk/Seekey/wiki/Configuration) for grouping, paw selection and the limits of the built-in key map.
 - **Capsules.** `swap-accent-edge` exchanges each bubble’s fill and edge, including its glass tint. Normal and placeholder text keep their theme color when readable; otherwise Seekey picks light or dark text for the new fill. Set `foreground` or `placeholder-foreground` to pin either text color. Flat and optical bubbles share the default `key-radius=auto` silhouette; a numeric radius (0–80) changes only flat corners.
