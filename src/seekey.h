@@ -99,6 +99,9 @@ typedef struct {
     /* Optional Matugen surface roles for the original optical wash, never serialized. */
     GdkRGBA glass_wash;
     gboolean glass_dark;
+    /* Presence of [style] ink overrides, even when equal to the preset. */
+    gboolean foreground_explicit;
+    gboolean placeholder_foreground_explicit;
     /* Runtime-only source tracking. This keeps dynamic Matugen references
      * intact when colors.json changes while an editor is open. */
     char matugen_raw_values[SEEKEY_THEME_COLOR_COUNT][128];

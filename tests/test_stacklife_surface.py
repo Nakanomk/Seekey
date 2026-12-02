@@ -180,6 +180,28 @@ def test():
                 rgb = frame().getpixel((x+40,y+16))
                 return rgb[0] > rgb[2] and rgb != before
             wait_for(red_tint)
+        # On the same swapped gray fill, Nord's dark ink works on the flat
+        # face but not after the dark optical wash. Measure actual glyphs.
+        ink_sample = scratch / 'ink.ini'
+        ink_sample.write_text(sample.read_text().replace('[general]', '[general]\ntheme=nord')
+                              .replace('foreground=transparent', 'border-color=#888888'))
+        def luminance(rgb):
+            def linear(v):
+                s = v / 255
+                return s / 12.92 if s <= .04045 else ((s + .055) / 1.055) ** 2.4
+            return sum(w * linear(v) for w, v in zip((.2126, .7152, .0722), rgb))
+        for mode in ('--no-liquid-glass', '--liquid-glass'):
+            with overlay('--config', str(ink_sample), '--swap-accent-edge', mode):
+                im = frame()
+                face = luminance(im.getpixel((x + 6, y + 16))) + .05
+                glyphs = im.crop((x + 14, y + 7, right - 14, bottom - 7))
+                readable = 0
+                for count, pixel in glyphs.getcolors(glyphs.width * glyphs.height):
+                    ink = luminance(pixel) + .05
+                    if (ink / face if mode == '--liquid-glass' else face / ink) >= 4.5:
+                        readable += count
+                assert readable >= 12, (mode, 'insufficient glyph contrast', readable)
+        print('Swapped text: dark glyphs on flat gray, light glyphs on washed glass (at least 4.5:1).', flush=True)
         with overlay('--config', str(sample), '--liquid-glass'):
             opaque = frame()
             center = opaque.getpixel((x+40,y+16))

@@ -33,6 +33,7 @@ typedef struct {
     const char *max_name; /* Optional named final step after the numeric range. */
     char *string_target;
     gsize string_size;
+    SeekeyConfig *ink_config; /* Only foreground fields distinguish auto from a pinned color. */
     char default_string[128];
     const char **choices;
     guint choice_count;

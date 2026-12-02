@@ -924,8 +924,6 @@ static void menu_activate_action(MenuState *state, MenuAction *action)
         break;
     }
     case MENU_ACTION_APPLY_MATUGEN:
-        g_strlcpy(state->config->theme, "matugen",
-                  sizeof(state->config->theme));
         seekey_config_apply_theme(state->config, "matugen");
         state->dirty = TRUE;
         menu_show_root(state);
@@ -943,10 +941,10 @@ static void menu_activate_action(MenuState *state, MenuAction *action)
         break;
     case MENU_ACTION_SET_CHOICE: {
         TuiField *field = &state->fields[state->active_field];
-        g_strlcpy(field->string_target, action->string_value,
-                  field->string_size);
         if (g_strcmp0(field->label, "theme") == 0)
             seekey_config_apply_theme(state->config, action->string_value);
+        else
+            g_strlcpy(field->string_target, action->string_value, field->string_size);
         state->dirty = TRUE;
         menu_show_group(state, state->active_group);
         break;

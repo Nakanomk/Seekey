@@ -1,5 +1,6 @@
 #include "glass.h"
 #include "config.h"
+#include "style.h"
 
 #include <math.h>
 #include <string.h>
@@ -13,6 +14,8 @@
  * The compositor never sends us a texture, pixel, or handle to another client. */
 typedef struct {
     GtkApplicationWindow parent;
+    GdkRGBA wash_color;
+    gboolean theme_ink[2];
 #ifdef GDK_WINDOWING_WAYLAND
     struct wl_registry *registry;
     struct seekey_stacklife_manager_v1 *manager;
@@ -93,32 +96,71 @@ static gboolean high_contrast(GtkSettings *settings)
     return theme && g_str_has_prefix(theme, "HighContrast");
 }
 
+#endif
+
+static void set_class(GtkWidget *widget, const char *name, gboolean enabled)
+{
+    if (enabled) gtk_widget_add_css_class(widget, name);
+    else gtk_widget_remove_css_class(widget, name);
+}
 static void update_material(SeekeyGlassWindow *self)
 {
     GtkWidget *widget = GTK_WIDGET(self);
+    gboolean active = FALSE;
+#ifdef GDK_WINDOWING_WAYLAND
     GtkSettings *settings = gtk_widget_get_settings(widget);
-    gboolean active = self->manager && !high_contrast(settings) &&
+    active = self->manager && !high_contrast(settings) &&
         !g_power_profile_monitor_get_power_saver_enabled(self->power);
-    if (active) {
-        /* GTK resolves the same CSS expressions (alpha(), named colours, etc.)
-         * used by the flat theme. Do not parse a second colour language. */
-        G_GNUC_BEGIN_IGNORE_DEPRECATIONS
-        GtkStyleContext *style = gtk_widget_get_style_context(widget);
-        const char *names[] = {"seekey_key_tint", "seekey_idle_tint"};
-        for (guint i = 0; i < G_N_ELEMENTS(names); i++) {
-            GdkRGBA color;
-            if (!gtk_style_context_lookup_color(style, names[i], &color)) { active = FALSE; break; }
-            self->solid[i] = pack_color(&color);
-            self->tint[i] = self->plain[i] ? 0 : self->solid[i];
-        }
-        G_GNUC_END_IGNORE_DEPRECATIONS
+#endif
+    /* GTK resolves the actual swapped fills, Matugen values and arbitrary
+     * CSS expressions. No second CSS parser; no work on key presses. */
+    static const char *const fills[] = {"seekey_key_tint", "seekey_idle_tint"};
+    static const char *const inks[] = {"seekey_key_ink", "seekey_idle_ink"};
+    static const char *const classes[][3] = {
+        {"key-ink-black", "key-ink-white", "key-ink-halo"},
+        {"idle-ink-black", "idle-ink-white", "idle-ink-halo"},
+    };
+    G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+    GtkStyleContext *style = gtk_widget_get_style_context(widget);
+    GdkRGBA face[2];
+    gboolean found[2];
+    for (guint i = 0; i < G_N_ELEMENTS(fills); i++) {
+        found[i] = gtk_style_context_lookup_color(style, fills[i], &face[i]);
+        if (!found[i]) active = FALSE;
     }
+    for (guint i = 0; i < G_N_ELEMENTS(fills); i++) {
+#ifdef GDK_WINDOWING_WAYLAND
+        if (active) {
+            self->solid[i] = pack_color(&face[i]);
+            self->tint[i] = self->plain[i] ? 0 : self->solid[i];
+            /* surface_color() applies 75% tint (unless plain), then 36%
+             * wash. The part left transparent here represents the donor. */
+            float tint = self->plain[i] ? 0.f : .75f * .64f;
+            float a = tint + .36f;
+            const GdkRGBA *w = &self->wash_color;
+            face[i] = (GdkRGBA){(tint * face[i].red   + .36f * w->red) / a,
+                                (tint * face[i].green + .36f * w->green) / a,
+                                (tint * face[i].blue  + .36f * w->blue) / a, a};
+        }
+#endif
+        SeekeyInk choice = SEEKEY_INK_THEME;
+        gboolean halo = FALSE;
+        GdkRGBA ink;
+        if (found[i] && self->theme_ink[i] && gtk_style_context_lookup_color(style, inks[i], &ink))
+            choice = seekey_style_choose_ink(&ink, &face[i], &self->wash_color, &halo);
+        set_class(widget, classes[i][0], choice == SEEKEY_INK_BLACK);
+        set_class(widget, classes[i][1], choice == SEEKEY_INK_WHITE);
+        set_class(widget, classes[i][2], halo);
+    }
+    G_GNUC_END_IGNORE_DEPRECATIONS
+#ifdef GDK_WINDOWING_WAYLAND
     self->active = active;
-    if (active) gtk_widget_add_css_class(widget, "stacklife-optics");
-    else gtk_widget_remove_css_class(widget, "stacklife-optics");
+#endif
+    set_class(widget, "stacklife-optics", active);
     gtk_widget_queue_draw(widget);
 }
 
+#ifdef GDK_WINDOWING_WAYLAND
 static void on_global(void *data, struct wl_registry *registry, uint32_t name,
                       const char *interface, uint32_t version)
 {
@@ -185,20 +227,20 @@ GtkWidget *seekey_glass_window_new(GtkApplication *app)
 
 void seekey_glass_update_colors(GtkWidget *window, const SeekeyConfig *config)
 {
-#ifdef GDK_WINDOWING_WAYLAND
     SeekeyGlassWindow *self = (SeekeyGlassWindow *)window;
+    self->theme_ink[0] = seekey_config_uses_theme_ink(config, FALSE);
+    self->theme_ink[1] = seekey_config_uses_theme_ink(config, TRUE);
+    self->wash_color = seekey_style_wash(config->theme, &config->glass_wash);
+#ifdef GDK_WINDOWING_WAYLAND
     const SeekeyThemePreset *theme = seekey_config_theme_lookup(config->theme);
     gboolean neutral = theme && !config->swap_accent_edge &&
         (g_str_equal(theme->name, "default") || g_str_equal(theme->name, "light"));
     self->plain[0] = neutral && g_str_equal(config->background, theme->background);
     self->plain[1] = neutral && g_str_equal(config->placeholder_background, theme->placeholder_background);
     self->dark = config->glass_wash.alpha ? config->glass_dark : !g_str_equal(config->theme, "light");
-    /* StackLife's default seed #435D92, MaterialKolor 6.0.0, TonalSpot SPEC_2025,
-     * PHONE, contrast 0: surfaceContainerHigh (dark) / surfaceContainerLowest (light). */
-    self->wash = config->glass_wash.alpha ? pack_color(&config->glass_wash) :
-                  self->dark ? 0x1d1f26ffu : 0xffffffffu;
-    if (self->manager) update_material(self);
+    self->wash = pack_color(&self->wash_color);
 #endif
+    update_material(self);
 }
 
 void seekey_glass_attach(GtkWidget *window, const SeekeyConfig *config)
@@ -208,7 +250,6 @@ void seekey_glass_attach(GtkWidget *window, const SeekeyConfig *config)
     if (!config->liquid_glass || strcmp(config->visual_mode, "bubbles") != 0 ||
         !GDK_IS_WAYLAND_DISPLAY(display)) return;
     SeekeyGlassWindow *self = (SeekeyGlassWindow *)window;
-    seekey_glass_update_colors(window, config);
     self->registry = wl_display_get_registry(gdk_wayland_display_get_wl_display(display));
     wl_registry_add_listener(self->registry, &listener, self);
 #endif

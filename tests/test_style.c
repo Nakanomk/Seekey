@@ -79,7 +79,7 @@ static void check_bubble_face(GtkWidget *widget, guint32 fill, guint32 edge,
     TEST_ASSERT_TRUE(gdk_rgba_equal(&expected, &actual));
 }
 
-static void test_material_and_swapped_roles_render_without_changing_ink(void)
+static void test_material_and_swapped_roles_preserve_explicit_ink(void)
 {
     if (!gtk_init_check()) TEST_IGNORE_MESSAGE("needs a GTK display (use xvfb-run)");
     SeekeyConfig c;
@@ -93,6 +93,8 @@ static void test_material_and_swapped_roles_render_without_changing_ink(void)
     g_strlcpy(c.placeholder_background, "#00ff00", sizeof(c.placeholder_background));
     g_strlcpy(c.placeholder_border_color, "#ff00ff", sizeof(c.placeholder_border_color));
     g_strlcpy(c.placeholder_foreground, "#654321", sizeof(c.placeholder_foreground));
+    c.foreground_explicit = TRUE;
+    c.placeholder_foreground_explicit = TRUE;
     GdkDisplay *display = gdk_display_get_default();
     for (int glass = 0; glass <= 1; glass++) {
         for (int swap = 0; swap <= 1; swap++) {
@@ -179,7 +181,7 @@ int run_style_tests(void)
     RUN_TEST(test_css_contains_font_and_minimum_width);
     RUN_TEST(test_css_inherits_desktop_font_by_default);
     RUN_TEST(test_css_escapes_font_quotes);
-    RUN_TEST(test_material_and_swapped_roles_render_without_changing_ink);
+    RUN_TEST(test_material_and_swapped_roles_preserve_explicit_ink);
     RUN_TEST(test_mouse_clicks_and_scrolling_do_not_raise_the_row);
     return UnityEnd();
 }

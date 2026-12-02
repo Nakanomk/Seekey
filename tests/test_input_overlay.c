@@ -7,6 +7,7 @@
 #include "test_input_fixture.h"
 #include "test_helpers.h"
 #include "unity.h"
+#include <math.h>
 
 struct TestOverlay {
     AppState state;
@@ -710,6 +711,118 @@ static void test_private_bongo_preview_and_revoke(void)
     }
 }
 
+static void open_ink_pair(const SeekeyConfig *config)
+{
+    open_ui(config);
+    deliver_key(KEY_F1, "F1");
+    GtkWidget *idle = seekey_bubble_label_new(config->placeholder_text);
+    gtk_widget_add_css_class(idle, "placeholder-bubble");
+    gtk_box_append(GTK_BOX(current_overlay->state.box), idle);
+    await_row_paint();
+}
+
+static double linear_channel(double srgb)
+{
+    return srgb <= .04045 ? srgb / 12.92 : pow((srgb + .055) / 1.055, 2.4);
+}
+
+/* The controlled faces are opaque black or white. Check the painted face,
+ * then measure contrast using the actual (possibly translucent) GTK ink. */
+static void expect_face_ink(guint pos, gboolean white_face, const char *exact_ink)
+{
+    GtkWidget *label = row_item(pos);
+    TEST_ASSERT_TRUE(GTK_IS_LABEL(label) && gtk_widget_get_mapped(label));
+    guint32 pixel = 0;
+    cairo_surface_t *surface = cairo_image_surface_create_for_data(
+        (guchar *)&pixel, CAIRO_FORMAT_ARGB32, 1, 1, sizeof(pixel));
+    cairo_t *cr = cairo_create(surface);
+    G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+    gtk_render_background(gtk_widget_get_style_context(label), cr, -32, -20, 64, 40);
+    G_GNUC_END_IGNORE_DEPRECATIONS
+    cairo_destroy(cr);
+    cairo_surface_flush(surface);
+    cairo_surface_destroy(surface);
+    TEST_ASSERT_EQUAL_HEX32(white_face ? 0xffffffff : 0xff000000, pixel);
+
+    GdkRGBA ink;
+    gtk_widget_get_color(label, &ink);
+    if (exact_ink) {
+        GdkRGBA expected;
+        TEST_ASSERT_TRUE(gdk_rgba_parse(&expected, exact_ink));
+        TEST_ASSERT_TRUE_MESSAGE(gdk_rgba_equal(&expected, &ink), exact_ink);
+    } else {
+        double base = white_face ? 1.0 : 0.0;
+        double backdrop = base * (1.0 - ink.alpha);
+        double y = .2126 * linear_channel(ink.red * ink.alpha + backdrop)
+                 + .7152 * linear_channel(ink.green * ink.alpha + backdrop)
+                 + .0722 * linear_channel(ink.blue * ink.alpha + backdrop);
+        TEST_ASSERT_TRUE_MESSAGE((MAX(base, y) + .05) / (MIN(base, y) + .05) >= 4.5,
+                                 "mapped label has insufficient text contrast");
+    }
+}
+
+static void test_swapped_faces_refresh_and_restore_their_ink(void)
+{
+    SeekeyConfig config = overlay_defaults();
+    g_autofree char *ini = test_write_file("ink.ini",
+        "[general]\ntheme=matugen\nlayer-shell=off\n[style]\n"
+        "background=@matugen:primary_container\nplaceholder-background=@matugen:surface\n"
+        "border-color=@matugen:outline\nplaceholder-border-color=@matugen:outline_variant\n");
+    g_autofree char *path = test_write_file("colors.json",
+        "{\"colors\":{\"primary_container\":\"#ffffff\",\"on_primary_container\":\"#243249\","
+        "\"surface\":\"#000000\",\"outline\":\"#000000\",\"outline_variant\":\"#ffffff\"}}");
+    g_strlcpy(config.config_path, ini, sizeof(config.config_path));
+    g_strlcpy(config.matugen_path, path, sizeof(config.matugen_path));
+    TEST_ASSERT_TRUE(seekey_config_load(&config, NULL));
+    open_ink_pair(&config);
+    expect_face_ink(0, TRUE, "#243249");
+    expect_face_ink(1, FALSE, NULL);
+    g_clear_pointer(&current_overlay, test_overlay_close);
+
+    config.swap_accent_edge = TRUE;
+    open_ink_pair(&config);
+    expect_face_ink(0, FALSE, NULL);
+    expect_face_ink(1, TRUE, "#243249");
+
+    /* Keep these labels mapped. Invoke the production change callback so
+     * rendering does not depend on monitor event delivery or a restart. */
+    TEST_ASSERT_TRUE(g_file_set_contents(path,
+        "{\"colors\":{\"primary_container\":\"#000000\",\"on_primary_container\":\"#e6d9ed\","
+        "\"surface\":\"#ffffff\",\"outline\":\"#ffffff\",\"outline_variant\":\"#000000\"}}",
+        -1, NULL));
+    g_autoptr(GFile) palette = g_file_new_for_path(path);
+    palette_changed(NULL, palette, NULL, G_FILE_MONITOR_EVENT_CHANGES_DONE_HINT,
+                    &current_overlay->state);
+    await_row_paint();
+    expect_face_ink(0, TRUE, NULL);
+    expect_face_ink(1, FALSE, "#e6d9ed");
+    g_clear_pointer(&current_overlay, test_overlay_close);
+
+    config.swap_accent_edge = FALSE;
+    TEST_ASSERT_TRUE(seekey_config_refresh_palette(&config, path, NULL));
+    open_ink_pair(&config);
+    expect_face_ink(0, FALSE, "#e6d9ed");
+    expect_face_ink(1, TRUE, NULL);
+}
+
+static void test_explicit_theme_ink_only_pins_its_own_label(void)
+{
+    SeekeyConfig config = overlay_defaults();
+    TEST_ASSERT_TRUE(seekey_config_apply_theme(&config, "dracula"));
+    config.swap_accent_edge = TRUE;
+    g_strlcpy(config.layer_shell, "off", sizeof(config.layer_shell));
+    g_strlcpy(config.border_color, "#000000", sizeof(config.border_color));
+    g_strlcpy(config.placeholder_border_color, "#000000", sizeof(config.placeholder_border_color));
+    for (guint pinned = 0; pinned < 2; pinned++) {
+        config.foreground_explicit = pinned == 0;
+        config.placeholder_foreground_explicit = pinned == 1;
+        open_ink_pair(&config);
+        expect_face_ink(0, FALSE, pinned == 0 ? config.foreground : NULL);
+        expect_face_ink(1, FALSE, pinned == 1 ? config.placeholder_foreground : NULL);
+        g_clear_pointer(&current_overlay, test_overlay_close);
+    }
+}
+
 static void test_mapped_glass_flat_and_swapped(void)
 {
     SeekeyConfig config = overlay_defaults();
@@ -813,6 +926,8 @@ static int run_overlay_tests(void)
     RUN_TEST(test_session_loss_drops_bubbles_and_queued_input);
     RUN_TEST(test_private_bongo_preview_and_revoke);
     RUN_TEST(test_mapped_glass_flat_and_swapped);
+    RUN_TEST(test_swapped_faces_refresh_and_restore_their_ink);
+    RUN_TEST(test_explicit_theme_ink_only_pins_its_own_label);
     return UnityEnd();
 }
 

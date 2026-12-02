@@ -107,7 +107,7 @@ key-padding-y=8
 key-radius=auto
 # Original StackLife optics on patched niri; stock compositors keep the flat face.
 liquid-glass=true
-# Swap normal/placeholder fill and outline and the glass tint, not text, raw palette or rim lights.
+# Swap fill and edge (including the glass tint); inherited text follows the new fill.
 swap-accent-edge=false
 key-border-width=1
 key-font-px=20
@@ -124,6 +124,8 @@ typing-max-width=480
 #   `background` is the fill color of normal key/typing bubbles; the window
 #   behind the bubbles stays transparent. These keys override the theme
 #   preset. Remove or comment out a key to fall back to the preset.
+#   Leave foreground and placeholder-foreground unset or use `auto` for
+#   automatic contrast. Set either to a color to keep it when the fill changes.
 #   Acceptable values: #rrggbb, named CSS colors, rgba(...),
 #   alpha(#rrggbb, 0.86), or @matugen:<role>.
 # ---------------------------------------------------------------------------

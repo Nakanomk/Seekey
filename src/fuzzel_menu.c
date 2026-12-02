@@ -557,9 +557,10 @@ static void page_choice(FuzzelMenu *m, const char *fuzzel, TuiField *field)
             return;
         }
         if (type == ENTRY_SET_CHOICE) {
-            g_strlcpy(field->string_target, string_value, field->string_size);
             if (g_strcmp0(field->label, "theme") == 0) {
                 seekey_config_apply_theme(m->config, string_value);
+            } else {
+                g_strlcpy(field->string_target, string_value, field->string_size);
             }
             m->dirty = TRUE;
             sync_preview(m);
@@ -872,7 +873,6 @@ static gboolean page_root(FuzzelMenu *m, const char *fuzzel)
             }
             break;
         case ENTRY_MATUGEN:
-            g_strlcpy(m->config->theme, "matugen", sizeof(m->config->theme));
             seekey_config_apply_theme(m->config, "matugen");
             m->dirty = TRUE;
             sync_preview(m);

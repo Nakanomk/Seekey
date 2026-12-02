@@ -95,6 +95,8 @@ gboolean seekey_preview_config_equal(const SeekeyConfig *a,
         !SAME_SCALAR(show_mouse) ||
         !SAME_SCALAR(liquid_glass) ||
         !SAME_SCALAR(swap_accent_edge) ||
+        !SAME_SCALAR(foreground_explicit) ||
+        !SAME_SCALAR(placeholder_foreground_explicit) ||
         !gdk_rgba_equal(&a->glass_wash, &b->glass_wash) ||
         !SAME_SCALAR(glass_dark) ||
         !SAME_SCALAR(duration_ms) ||
@@ -146,6 +148,10 @@ gboolean seekey_preview_config_equal(const SeekeyConfig *a,
             return FALSE;
         }
     }
+    /* Equal pixels now may follow different roles at the next palette update. */
+    if (!g_str_equal(seekey_config_ink_source(a, FALSE), seekey_config_ink_source(b, FALSE)) ||
+        !g_str_equal(seekey_config_ink_source(a, TRUE), seekey_config_ink_source(b, TRUE)))
+        return FALSE;
     return TRUE;
 }
 

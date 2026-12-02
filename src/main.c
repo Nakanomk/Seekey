@@ -694,6 +694,7 @@ static void activate(GtkApplication *app, gpointer user_data)
     if (is_bongo_mode(state)) {
         create_bongo_view(state);
     } else {
+        seekey_glass_update_colors(window, &state->config);
         state->placeholder = seekey_bubble_label_new(state->config.placeholder_text);
         g_object_add_weak_pointer(G_OBJECT(state->placeholder), (gpointer *)&state->placeholder);
         gtk_widget_add_css_class(state->placeholder, "placeholder-bubble");

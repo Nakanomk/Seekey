@@ -32,6 +32,17 @@ void seekey_config_set_defaults(SeekeyConfig *config);
  * colors. Returns TRUE if a preset was applied. */
 gboolean seekey_config_apply_theme(SeekeyConfig *config, const char *name);
 
+/* Pin a literal or raw Matugen reference; NULL or "auto" restores theme ink. */
+void seekey_config_set_ink(SeekeyConfig *config, gboolean placeholder,
+                           const char *value);
+/* The source literal or Matugen reference, not a palette snapshot. */
+const char *seekey_config_ink_source(const SeekeyConfig *config, gboolean placeholder);
+/* Whether the renderer may adapt this ink to the actual bubble fill. */
+gboolean seekey_config_uses_theme_ink(const SeekeyConfig *config, gboolean placeholder);
+
+/* WCAG relative luminance of sRGB channels; alpha is not composited here. */
+double seekey_color_luminance(const GdkRGBA *color);
+
 /* Resolve the effective config path. Order:
  *   1. --config <path>   (explicit, highest priority)
  *   2. --xdg             ($XDG_CONFIG_HOME/seekey/config.ini)

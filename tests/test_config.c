@@ -810,6 +810,8 @@ static void test_save_preserves_sparse_theme_inheritance(void)
     TEST_ASSERT_EQUAL_STRING(seekey_config_theme_lookup("nord")->background, c.background);
 
     g_strlcpy(c.foreground, "#123456", sizeof(c.foreground));
+    TEST_ASSERT_FALSE(seekey_config_uses_theme_ink(&c, FALSE));
+    TEST_ASSERT_TRUE(seekey_config_uses_theme_ink(&c, TRUE));
     TEST_ASSERT_TRUE(seekey_config_save(&c, &err));
 
     GKeyFile *key_file = g_key_file_new();
@@ -832,6 +834,68 @@ static void test_save_preserves_sparse_theme_inheritance(void)
     TEST_ASSERT_EQUAL_STRING(seekey_config_theme_lookup("dracula")->background, reloaded.background);
     TEST_ASSERT_NULL(err);
     g_free(path);
+}
+
+static void test_literal_ink_matching_preset_survives_private_copy(void)
+{
+    g_autofree char *source = test_write_file("exact-ink.ini",
+        "[general]\ntheme=nord\n[style]\nforeground=auto\nplaceholder-foreground=#171d27\n");
+    g_autofree char *preview = test_write_file("private-copy.ini",
+        "[general]\ntheme=nord\n[style]\nforeground=#171d27\n");
+    SeekeyConfig c;
+    seekey_config_set_defaults(&c);
+    g_strlcpy(c.config_path, source, sizeof(c.config_path));
+    TEST_ASSERT_TRUE(seekey_config_load(&c, NULL));
+    g_strlcpy(c.config_path, preview, sizeof(c.config_path));
+    TEST_ASSERT_TRUE(seekey_config_save(&c, NULL));
+    TEST_ASSERT_TRUE(seekey_config_reload(&c, NULL));
+    TEST_ASSERT_TRUE(seekey_config_uses_theme_ink(&c, FALSE));
+    TEST_ASSERT_FALSE(seekey_config_uses_theme_ink(&c, TRUE));
+    TEST_ASSERT_EQUAL_STRING("#171d27", c.placeholder_foreground);
+
+    TEST_ASSERT_TRUE(seekey_config_apply_theme(&c, "nord"));
+    TEST_ASSERT_TRUE(seekey_config_save(&c, NULL));
+    TEST_ASSERT_TRUE(seekey_config_reload(&c, NULL));
+    TEST_ASSERT_TRUE(seekey_config_uses_theme_ink(&c, TRUE));
+}
+
+static void test_explicit_matugen_ink_tracks_its_own_role(void)
+{
+    g_autofree char *source = test_write_file("same-ink-role.ini",
+        "[general]\ntheme=matugen\n[style]\nforeground=@matugen:on_primary_container\n");
+    g_autofree char *palette = test_write_file("same-ink-role.json", MATUGEN_SAMPLE);
+    SeekeyConfig c;
+    seekey_config_set_defaults(&c);
+    g_strlcpy(c.config_path, source, sizeof(c.config_path));
+    g_strlcpy(c.matugen_path, palette, sizeof(c.matugen_path));
+    TEST_ASSERT_TRUE(seekey_config_load(&c, NULL));
+    TEST_ASSERT_TRUE(seekey_config_save(&c, NULL));
+    TEST_ASSERT_TRUE(seekey_config_reload(&c, NULL));
+    TEST_ASSERT_FALSE(seekey_config_uses_theme_ink(&c, FALSE));
+    TEST_ASSERT_TRUE(seekey_config_uses_theme_ink(&c, TRUE));
+
+    TEST_ASSERT_TRUE(g_file_set_contents(palette,
+        "{\"colors\":{\"on_primary_container\":\"#abcdab\","
+        "\"surface\":\"#101010\",\"on_surface\":\"#eeeeee\"}}", -1, NULL));
+    TEST_ASSERT_TRUE(seekey_config_refresh_palette(&c, palette, NULL));
+    TEST_ASSERT_EQUAL_STRING("#abcdab", c.foreground);
+    TEST_ASSERT_EQUAL_STRING("#eeeeee", c.placeholder_foreground);
+    TEST_ASSERT_FALSE(seekey_config_uses_theme_ink(&c, FALSE));
+    TEST_ASSERT_TRUE(seekey_config_uses_theme_ink(&c, TRUE));
+
+    /* Re-entering the exact displayed literal must stop following its role. */
+    seekey_config_set_ink(&c, FALSE, c.foreground);
+    TEST_ASSERT_TRUE(seekey_config_save(&c, NULL));
+    TEST_ASSERT_TRUE(g_file_set_contents(palette, MATUGEN_SAMPLE, -1, NULL));
+    TEST_ASSERT_TRUE(seekey_config_reload(&c, NULL));
+    TEST_ASSERT_EQUAL_STRING("#abcdab", c.foreground);
+    TEST_ASSERT_EQUAL_STRING("#201030", c.placeholder_foreground);
+
+    seekey_config_set_ink(&c, FALSE, NULL);
+    TEST_ASSERT_TRUE(seekey_config_save(&c, NULL));
+    TEST_ASSERT_TRUE(seekey_config_reload(&c, NULL));
+    TEST_ASSERT_TRUE(seekey_config_uses_theme_ink(&c, FALSE));
+    TEST_ASSERT_EQUAL_STRING("#201030", c.foreground);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1519,12 +1583,8 @@ static void test_switching_theme_drops_old_matugen_reference(void)
 
     GKeyFile *key_file = g_key_file_new();
     TEST_ASSERT_TRUE(g_key_file_load_from_file(key_file, path, 0, &err));
-    char *foreground =
-        g_key_file_get_string(key_file, "style", "foreground", &err);
-    TEST_ASSERT_EQUAL_STRING(seekey_config_theme_lookup("nord")->foreground, foreground);
-    TEST_ASSERT_FALSE(g_str_has_prefix(foreground, "@matugen:"));
+    TEST_ASSERT_FALSE(g_key_file_has_key(key_file, "style", "foreground", NULL));
     TEST_ASSERT_NULL(err);
-    g_free(foreground);
     g_key_file_unref(key_file);
     g_free(mpath);
     g_free(path);
@@ -1636,6 +1696,7 @@ static void test_style_switches_keep_custom_colors_and_dynamic_sources(void)
     TEST_ASSERT_TRUE(printed);
     TEST_ASSERT_NOT_NULL(strstr(printed_ini->str, "\nliquid-glass=false\n"));
     TEST_ASSERT_NOT_NULL(strstr(printed_ini->str, "\nswap-accent-edge=true\n"));
+    TEST_ASSERT_NOT_NULL(strstr(printed_ini->str, "\nforeground=auto\n"));
     TEST_ASSERT_NOT_NULL(strstr(printed_ini->str, "\nbackground=#ff00aa\n"));
     TEST_ASSERT_NOT_NULL(strstr(printed_ini->str, "\nborder-color=#123456\n"));
     g_string_free(printed_ini, TRUE);
@@ -1714,6 +1775,8 @@ int run_config_tests(void)
     RUN_TEST(test_set_defaults_all_fields);
     RUN_TEST(test_style_switches_keep_custom_colors_and_dynamic_sources);
     RUN_TEST(test_incomplete_matugen_accent_uses_a_contrasting_pair);
+    RUN_TEST(test_literal_ink_matching_preset_survives_private_copy);
+    RUN_TEST(test_explicit_matugen_ink_tracks_its_own_role);
     RUN_TEST(test_matugen_reads_selected_scheme_without_losing_overrides);
     RUN_TEST(test_resolve_path_cli_wins);
     RUN_TEST(test_resolve_path_rejects_invalid_cli_paths);

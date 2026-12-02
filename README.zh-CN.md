@@ -53,7 +53,7 @@ make
 ## 当前 main 的功能
 
 - **气泡与猫。** `--show-mouse` 在气泡中加入鼠标按键、触控板轻点和滚动，不显示指针移动。`--visual-mode bongocat` 在固定 US 字样的 105 键键盘上显示按住的键。[配置指南](https://github.com/Nakanomk/Seekey/wiki/Configuration.zh-CN) 解释输入合并、猫爪选择与内置键位映射的限制。
-- **胶囊轮廓。** 平面和光学气泡默认都是 `key-radius=auto`；数值 `0` 到 `80` 只改平面圆角。`swap-accent-edge` 交换普通及占位气泡的填充与描边，并改变玻璃色调；不改文字、调色板或两道光学边缘光。
+- **胶囊配色与轮廓。** `swap-accent-edge` 交换填充与描边，也会改变玻璃色调。普通气泡和占位气泡分别按各自的填充选字色：对比足够时保留主题字色，否则用浅字或深字。可用 `foreground` 和 `placeholder-foreground` 分别固定字色。平面和光学气泡默认都是 `key-radius=auto`；数值 `0` 到 `80` 只改平面圆角。
 - **可选的 StackLife 材质。** 只有补丁 niri 能在 layer-shell 气泡后折射已合成的实际场景。Seekey 只提交几何、颜色和透明度，不传按键标签，也收不到像素。[niri 上的 StackLife 光学材质](https://github.com/Nakanomk/Seekey/wiki/StackLife-on-niri.zh-CN) 说明如何安装、跟随更新或切回发行版启动路径。
 - **配色与动作图标。** Matugen 原生 JSON 不需要模板。动态主题和 `@matugen:` 引用会实时使用有效的新调色板，更新失败则保留上一份颜色。Fn 快捷键按 Linux 上报的实际动作（如亮度调节）显示，不按 F 键编号猜测。
 - **编辑器。** 图形菜单使用 fuzzel ≥ 1.11，或回退到内置 GTK 后端。未保存的外观在不读取输入设备的合成预览中显示；若已有真实浮层，则保留真实浮层，不用未保存的设置重绘它。一般外观修改在重启浮层后生效。

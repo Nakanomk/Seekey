@@ -44,6 +44,12 @@ static const char *STYLE_THEME_KEYS[] = {
 G_STATIC_ASSERT(G_N_ELEMENTS(STYLE_THEME_KEYS) ==
                 SEEKEY_THEME_COLOR_COUNT);
 
+enum { STYLE_FOREGROUND = 0, STYLE_PLACEHOLDER_FOREGROUND = 4 };
+
+static gboolean is_ink_slot(gsize i) {
+  return i == STYLE_FOREGROUND || i == STYLE_PLACEHOLDER_FOREGROUND;
+}
+
 gsize seekey_config_theme_count(void) { return G_N_ELEMENTS(THEME_PRESETS); }
 
 const SeekeyThemePreset *seekey_config_theme_at(gsize i) {
@@ -65,11 +71,49 @@ const SeekeyThemePreset *seekey_config_theme_lookup(const char *name) {
   return NULL;
 }
 
+void seekey_config_set_ink(SeekeyConfig *config, gboolean placeholder,
+                           const char *value) {
+  gboolean explicit = value && !g_str_equal(value, "auto");
+  if (!explicit) {
+    const SeekeyThemePreset *preset = seekey_config_theme_lookup(config->theme);
+    g_return_if_fail(preset != NULL);
+    value = placeholder ? preset->placeholder_foreground : preset->foreground;
+  }
+  char *target = placeholder ? config->placeholder_foreground : config->foreground;
+  if (value != target)
+    g_strlcpy(target, value, placeholder ? sizeof(config->placeholder_foreground)
+                                         : sizeof(config->foreground));
+  if (placeholder) config->placeholder_foreground_explicit = explicit;
+  else config->foreground_explicit = explicit;
+  gsize i = placeholder ? STYLE_PLACEHOLDER_FOREGROUND : STYLE_FOREGROUND;
+  config->matugen_raw_values[i][0] = '\0';
+  config->matugen_resolved_values[i][0] = '\0';
+}
+
+const char *seekey_config_ink_source(const SeekeyConfig *config, gboolean placeholder) {
+  gsize i = placeholder ? STYLE_PLACEHOLDER_FOREGROUND : STYLE_FOREGROUND;
+  const char *value = placeholder ? config->placeholder_foreground : config->foreground;
+  return config->matugen_raw_values[i][0] &&
+         g_str_equal(value, config->matugen_resolved_values[i])
+             ? config->matugen_raw_values[i] : value;
+}
+
+gboolean seekey_config_uses_theme_ink(const SeekeyConfig *config, gboolean placeholder) {
+  if (placeholder ? config->placeholder_foreground_explicit : config->foreground_explicit)
+    return FALSE;
+  const SeekeyThemePreset *preset = seekey_config_theme_lookup(config->theme);
+  return preset && g_str_equal(seekey_config_ink_source(config, placeholder),
+                               placeholder ? preset->placeholder_foreground : preset->foreground);
+}
+
 gboolean seekey_config_apply_theme(SeekeyConfig *config, const char *name) {
   const SeekeyThemePreset *p = seekey_config_theme_lookup(name);
   if (p == NULL) {
     return FALSE;
   }
+  g_strlcpy(config->theme, p->name, sizeof(config->theme));
+  config->foreground_explicit = FALSE;
+  config->placeholder_foreground_explicit = FALSE;
   config->glass_wash.alpha = 0.f;
   memset(config->matugen_raw_values, 0,
          sizeof(config->matugen_raw_values));
@@ -550,11 +594,11 @@ static void keyfile_get_boolean_value(GKeyFile *key_file, const char *group,
   }
 }
 
-static void keyfile_get_string_value(GKeyFile *key_file, const char *group,
-                                     const char *key, char *target,
-                                     gsize target_size, GError **error) {
+static gboolean keyfile_get_string_value(GKeyFile *key_file, const char *group,
+                                         const char *key, char *target,
+                                         gsize target_size, GError **error) {
   if (*error != NULL || !g_key_file_has_key(key_file, group, key, NULL)) {
-    return;
+    return FALSE;
   }
 
   char *value = g_key_file_get_string(key_file, group, key, error);
@@ -568,6 +612,7 @@ static void keyfile_get_string_value(GKeyFile *key_file, const char *group,
     }
   }
   g_free(value);
+  return *error == NULL;
 }
 
 static gboolean seekey_config_load_impl(SeekeyConfig *config, GError **error) {
@@ -601,7 +646,6 @@ static gboolean seekey_config_load_impl(SeekeyConfig *config, GError **error) {
         g_set_error(error, G_OPTION_ERROR, G_OPTION_ERROR_BAD_VALUE,
                     "[general] unknown theme: %s", theme_name);
       }
-      g_strlcpy(config->theme, theme_name, sizeof(config->theme));
     }
   }
 
@@ -689,8 +733,9 @@ static gboolean seekey_config_load_impl(SeekeyConfig *config, GError **error) {
                            sizeof(config->align), error);
   keyfile_get_string_value(key_file, "style", "disappear", config->disappear,
                            sizeof(config->disappear), error);
-  keyfile_get_string_value(key_file, "style", "foreground", config->foreground,
-                           sizeof(config->foreground), error);
+  if (keyfile_get_string_value(key_file, "style", "foreground", config->foreground,
+                               sizeof(config->foreground), error))
+    seekey_config_set_ink(config, FALSE, config->foreground);
   keyfile_get_string_value(key_file, "style", "background", config->background,
                            sizeof(config->background), error);
   keyfile_get_string_value(key_file, "style", "border-color",
@@ -701,9 +746,10 @@ static gboolean seekey_config_load_impl(SeekeyConfig *config, GError **error) {
   keyfile_get_string_value(key_file, "style", "placeholder-text",
                            config->placeholder_text,
                            sizeof(config->placeholder_text), error);
-  keyfile_get_string_value(key_file, "style", "placeholder-foreground",
-                           config->placeholder_foreground,
-                           sizeof(config->placeholder_foreground), error);
+  if (keyfile_get_string_value(key_file, "style", "placeholder-foreground",
+                               config->placeholder_foreground,
+                               sizeof(config->placeholder_foreground), error))
+    seekey_config_set_ink(config, TRUE, config->placeholder_foreground);
   keyfile_get_string_value(key_file, "style", "placeholder-background",
                            config->placeholder_background,
                            sizeof(config->placeholder_background), error);
@@ -879,7 +925,8 @@ static void keyfile_set_config(GKeyFile *key_file, const SeekeyConfig *config) {
                          (int)config->typing_max_width);
   g_key_file_set_string(key_file, "style", "font-family",
                         config->key_font_family);
-  g_key_file_set_string(key_file, "style", "foreground", config->foreground);
+  g_key_file_set_string(key_file, "style", "foreground",
+                        seekey_config_uses_theme_ink(config, FALSE) ? "auto" : config->foreground);
   g_key_file_set_string(key_file, "style", "background", config->background);
   g_key_file_set_string(key_file, "style", "border-color",
                         config->border_color);
@@ -887,7 +934,7 @@ static void keyfile_set_config(GKeyFile *key_file, const SeekeyConfig *config) {
   g_key_file_set_string(key_file, "style", "placeholder-text",
                         config->placeholder_text);
   g_key_file_set_string(key_file, "style", "placeholder-foreground",
-                        config->placeholder_foreground);
+                        seekey_config_uses_theme_ink(config, TRUE) ? "auto" : config->placeholder_foreground);
   g_key_file_set_string(key_file, "style", "placeholder-background",
                         config->placeholder_background);
   g_key_file_set_string(key_file, "style", "placeholder-border-color",
@@ -980,6 +1027,11 @@ static double linear_srgb(double v) {
   return v <= .04045 ? v / 12.92 : pow((v + .055) / 1.055, 2.4);
 }
 
+double seekey_color_luminance(const GdkRGBA *color) {
+  return .2126 * linear_srgb(color->red) + .7152 * linear_srgb(color->green) +
+         .0722 * linear_srgb(color->blue);
+}
+
 static void config_resolve_matugen_values(SeekeyConfig *config,
                                           GHashTable *colors) {
   config->glass_wash.alpha = 0.f;
@@ -988,8 +1040,7 @@ static void config_resolve_matugen_values(SeekeyConfig *config,
     GdkRGBA base;
     if (surface && gdk_rgba_parse(&base, surface)) {
       /* Same relative luminance test as StackLife's Color.luminance(). */
-      config->glass_dark = .2126 * linear_srgb(base.red) + .7152 * linear_srgb(base.green) +
-                           .0722 * linear_srgb(base.blue) < .5;
+      config->glass_dark = seekey_color_luminance(&base) < .5;
       const char *wash = g_hash_table_lookup(colors, config->glass_dark ?
           "surface_container_high" : "surface_container_lowest");
       if (wash) {
@@ -1032,12 +1083,14 @@ static void config_resolve_matugen_values(SeekeyConfig *config,
        !g_hash_table_contains(colors, "on_primary_container"))) {
     if (g_str_equal(config->foreground, preset->foreground) &&
         g_str_equal(config->background, preset->background)) {
-      fields[0].alternate = "@matugen:on_surface";
+      if (!config->foreground_explicit)
+        fields[STYLE_FOREGROUND].alternate = "@matugen:on_surface";
       fields[1].alternate = "@matugen:surface@0.94";
     }
     if (g_str_equal(config->placeholder_foreground, preset->placeholder_foreground) &&
         g_str_equal(config->placeholder_background, preset->placeholder_background)) {
-      fields[4].alternate = "@matugen:on_surface";
+      if (!config->placeholder_foreground_explicit)
+        fields[STYLE_PLACEHOLDER_FOREGROUND].alternate = "@matugen:on_surface";
       fields[5].alternate = "@matugen:surface@0.86";
     }
   }
@@ -1128,7 +1181,6 @@ static void keyfile_preserve_theme_inheritance(GKeyFile *key_file,
 
   SeekeyConfig themed;
   seekey_config_set_defaults(&themed);
-  g_strlcpy(themed.theme, config->theme, sizeof(themed.theme));
   if (!seekey_config_apply_theme(&themed, config->theme)) return;
 
   if (g_strcmp0(config->theme, "matugen") == 0) {
@@ -1155,6 +1207,11 @@ static void keyfile_preserve_theme_inheritance(GKeyFile *key_file,
       themed.placeholder_background, themed.placeholder_border_color,
   };
   for (gsize i = 0; i < G_N_ELEMENTS(STYLE_THEME_KEYS); i++) {
+    if (is_ink_slot(i)) {
+      if (seekey_config_uses_theme_ink(config, i == STYLE_PLACEHOLDER_FOREGROUND))
+        g_key_file_remove_key(key_file, "style", STYLE_THEME_KEYS[i], NULL);
+      continue;
+    }
     gboolean unchanged_dynamic_value =
         themed.matugen_raw_values[i][0] != '\0' &&
         (g_strcmp0(current[i], themed.matugen_raw_values[i]) == 0 ||
@@ -1199,6 +1256,9 @@ gboolean seekey_config_save(const SeekeyConfig *config, GError **error) {
     return FALSE;
   }
   for (gsize i = 0; i < G_N_ELEMENTS(STYLE_THEME_KEYS); i++) {
+    /* Ink provenance belongs to the source config, not the destination
+     * (which may be a previous preview or an unrelated Save As file). */
+    if (is_ink_slot(i)) continue;
     raw_style_values[i] = g_key_file_get_string(
         key_file, "style", STYLE_THEME_KEYS[i], NULL);
   }
@@ -1534,10 +1594,9 @@ gboolean seekey_parse_args(SeekeyConfig *config, int *argc, char ***argv,
                             "--theme requires a name");
         return FALSE;
       }
-      g_strlcpy(config->theme, (*argv)[i], sizeof(config->theme));
-      if (!seekey_config_apply_theme(config, config->theme)) {
+      if (!seekey_config_apply_theme(config, (*argv)[i])) {
         g_set_error(error, G_OPTION_ERROR, G_OPTION_ERROR_BAD_VALUE,
-                    "Unknown theme: %s", config->theme);
+                    "Unknown theme: %s", (*argv)[i]);
         return FALSE;
       }
     } else if (g_strcmp0(arg, "-V") == 0 || g_strcmp0(arg, "--version") == 0) {

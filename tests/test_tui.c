@@ -347,6 +347,35 @@ static void test_radius_editor_round_trips_capsule_and_fixed_corners(void)
     TEST_FAIL_MESSAGE("key-radius field not found");
 }
 
+static void test_ink_editor_can_pin_and_restore_the_current_theme(void)
+{
+    SeekeyConfig c;
+    seekey_config_set_defaults(&c);
+    seekey_config_apply_theme(&c, "nord");
+    TuiField fields[TUI_FIELD_COUNT];
+    size_t count;
+    tui_build_fields(fields, &count, &c);
+    for (size_t i = 0; i < count; i++) {
+        TuiField *f = &fields[i];
+        if (!g_str_equal(f->label, "foreground") && !g_str_equal(f->label, "placeholder-foreground")) continue;
+        gboolean idle = g_str_equal(f->label, "placeholder-foreground");
+        char value[64];
+        tui_field_apply_input(f, "@matugen:on_surface");
+        tui_field_value(f, value, sizeof(value));
+        TEST_ASSERT_EQUAL_STRING("@matugen:on_surface", value);
+        TEST_ASSERT_FALSE(seekey_config_uses_theme_ink(&c, idle));
+        TEST_ASSERT_TRUE(seekey_config_uses_theme_ink(&c, !idle));
+        tui_field_apply_input(f, "auto");
+        tui_field_value(f, value, sizeof(value));
+        TEST_ASSERT_EQUAL_STRING("auto", value);
+        TEST_ASSERT_EQUAL_STRING("#171d27", f->string_target);
+        tui_adjust_field(f, 1);
+        TEST_ASSERT_FALSE(seekey_config_uses_theme_ink(&c, idle));
+        tui_reset_field(f);
+        TEST_ASSERT_TRUE(seekey_config_uses_theme_ink(&c, idle));
+    }
+}
+
 static void test_field_input_rejects_string_truncation(void)
 {
     char value[8] = "old";
@@ -504,6 +533,7 @@ int run_tui_tests(void)
     RUN_TEST(test_color_value_validation);
     RUN_TEST(test_field_input_uint_validation_and_apply);
     RUN_TEST(test_radius_editor_round_trips_capsule_and_fixed_corners);
+    RUN_TEST(test_ink_editor_can_pin_and_restore_the_current_theme);
     RUN_TEST(test_field_input_rejects_string_truncation);
     RUN_TEST(test_field_input_checks_color_capacity);
     RUN_TEST(test_reset_field_uint);

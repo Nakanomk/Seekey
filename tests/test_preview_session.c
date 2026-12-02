@@ -48,9 +48,22 @@ static void test_preview_config_comparison_ignores_runtime_fields(void)
     TEST_ASSERT_FALSE(seekey_preview_config_equal(&a, &b));
 }
 
+static void test_preview_updates_when_only_ink_inheritance_changes(void)
+{
+    SeekeyConfig inherited;
+    seekey_config_set_defaults(&inherited);
+    SeekeyConfig edited = inherited;
+    seekey_config_set_ink(&edited, FALSE, inherited.foreground);
+    TEST_ASSERT_FALSE(seekey_preview_config_equal(&inherited, &edited));
+    edited = inherited;
+    seekey_config_set_ink(&edited, TRUE, inherited.placeholder_foreground);
+    TEST_ASSERT_FALSE(seekey_preview_config_equal(&inherited, &edited));
+}
+
 int run_preview_session_tests(void)
 {
     UnityBegin("test_preview_session.c");
     RUN_TEST(test_preview_config_comparison_ignores_runtime_fields);
+    RUN_TEST(test_preview_updates_when_only_ink_inheritance_changes);
     return UnityEnd();
 }

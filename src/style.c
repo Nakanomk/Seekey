@@ -1,6 +1,50 @@
 #include "style.h"
+#include "config.h"
 
 #include <linux/input-event-codes.h>
+
+GdkRGBA seekey_style_wash(const char *theme, const GdkRGBA *palette_wash)
+{
+    if (palette_wash && palette_wash->alpha) return *palette_wash;
+    /* StackLife's default seed: surfaceContainerLowest / surfaceContainerHigh. */
+    return g_str_equal(theme, "light") ? (GdkRGBA){1, 1, 1, 1}
+                                       : (GdkRGBA){29/255.f, 31/255.f, 38/255.f, 1};
+}
+
+static GdkRGBA over(const GdkRGBA *fg, const GdkRGBA *bg)
+{
+    float a = fg->alpha, b = 1.f - a;
+    return (GdkRGBA){a * fg->red + b * bg->red, a * fg->green + b * bg->green,
+                     a * fg->blue + b * bg->blue, 1};
+}
+
+SeekeyInk seekey_style_choose_ink(const GdkRGBA *ink, const GdkRGBA *face,
+                                 const GdkRGBA *wash, gboolean *halo)
+{
+    /* We don't know the desktop pixels. Check both ends of the possible
+     * backing range, including the alpha of the theme's preferred ink. */
+    const GdkRGBA black = {0, 0, 0, 1}, white = {1, 1, 1, 1};
+    GdkRGBA lo = over(face, &black), hi = over(face, &white);
+    GdkRGBA ink_lo = over(ink, &lo), ink_hi = over(ink, &hi);
+    double dark = seekey_color_luminance(&lo) + .05;
+    double light = seekey_color_luminance(&hi) + .05;
+    double on_dark = (seekey_color_luminance(&ink_lo) + .05) / dark;
+    double on_light = (seekey_color_luminance(&ink_hi) + .05) / light;
+    *halo = FALSE;
+    if ((on_dark >= 4.5 && on_light >= 4.5) ||
+        (on_dark <= 1./4.5 && on_light <= 1./4.5)) return SEEKEY_INK_THEME;
+
+    double black_contrast = dark / .05, white_contrast = 1.05 / light;
+    if (MAX(black_contrast, white_contrast) >= 4.5)
+        return black_contrast >= white_contrast ? SEEKEY_INK_BLACK : SEEKEY_INK_WHITE;
+
+    /* Neither ink works on every backdrop. Use the theme wash as the
+     * reference and outline the glyphs instead of sampling the desktop. */
+    *halo = TRUE;
+    GdkRGBA reference = over(face, wash);
+    double l = seekey_color_luminance(&reference) + .05;
+    return l / .05 >= 1.05 / l ? SEEKEY_INK_BLACK : SEEKEY_INK_WHITE;
+}
 
 char *seekey_style_build_css(const SeekeyConfig *config)
 {
@@ -18,6 +62,8 @@ char *seekey_style_build_css(const SeekeyConfig *config)
     char *css = g_strdup_printf(
         "@define-color seekey_key_tint %s;"
         "@define-color seekey_idle_tint %s;"
+        "@define-color seekey_key_ink %s;"
+        "@define-color seekey_idle_ink %s;"
         "window.seekey-overlay { background: transparent; }"
         ".overlay-root {"
         "  padding: %upx;"
@@ -27,7 +73,7 @@ char *seekey_style_build_css(const SeekeyConfig *config)
         "  min-width: %upx;"
         "  padding: %upx %upx;"
         "  border-radius: %upx;"
-        "  color: %s;"
+        "  color: @seekey_key_ink;"
         "  background: @seekey_key_tint;"
         "  border: %upx solid %s;"
         "  box-shadow: %s;"
@@ -42,10 +88,18 @@ char *seekey_style_build_css(const SeekeyConfig *config)
         "  transition: opacity %ums ease-out;"
         "}"
         ".placeholder-bubble {"
-        "  color: %s;"
+        "  color: @seekey_idle_ink;"
         "  background-color: @seekey_idle_tint;"
         "  border-color: %s;"
         "}"
+        ".key-ink-black .key-bubble:not(.placeholder-bubble),"
+        ".idle-ink-black .placeholder-bubble { color: black; }"
+        ".key-ink-white .key-bubble:not(.placeholder-bubble),"
+        ".idle-ink-white .placeholder-bubble { color: white; }"
+        ".key-ink-halo.key-ink-white .key-bubble:not(.placeholder-bubble),"
+        ".idle-ink-halo.idle-ink-white .placeholder-bubble { text-shadow: 0 0 1px black, 0 0 2px black; }"
+        ".key-ink-halo.key-ink-black .key-bubble:not(.placeholder-bubble),"
+        ".idle-ink-halo.idle-ink-black .placeholder-bubble { text-shadow: 0 0 1px white, 0 0 2px white; }"
         ".fading { opacity: 0; }"
         /* The compositor supplies the face, rim and shadow. Keep the same
          * border box for layout. Only the ink is painted into our buffer. */
@@ -53,6 +107,8 @@ char *seekey_style_build_css(const SeekeyConfig *config)
         "  border-color: transparent; box-shadow: none; opacity: 1; transition: none; }",
         fill,
         idle_fill,
+        config->foreground,
+        config->placeholder_foreground,
         config->overlay_padding,
         config->key_min_width,
         config->key_padding_y,
@@ -60,7 +116,6 @@ char *seekey_style_build_css(const SeekeyConfig *config)
         /* GTK clamps equal circular radii to half the shorter allocation.
          * A percentage would give an ellipse rather than semicircular ends. */
         config->key_radius == SEEKEY_RADIUS_AUTO ? 9999u : config->key_radius,
-        config->foreground,
         config->key_border_width,
         config->swap_accent_edge ? config->background : config->border_color,
         config->shadow,
@@ -68,7 +123,6 @@ char *seekey_style_build_css(const SeekeyConfig *config)
         config->key_font_px,
         config->key_font_weight,
         config->fade_ms,
-        config->placeholder_foreground,
         config->swap_accent_edge ? config->placeholder_background : config->placeholder_border_color);
     g_free(font_rule);
     g_free(font_family);

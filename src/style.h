@@ -3,6 +3,13 @@
 
 #include "seekey.h"
 
+typedef enum { SEEKEY_INK_THEME, SEEKEY_INK_BLACK, SEEKEY_INK_WHITE } SeekeyInk;
+
+/* Keep readable theme ink; otherwise choose ink for the visible face. */
+SeekeyInk seekey_style_choose_ink(const GdkRGBA *ink, const GdkRGBA *face,
+                                 const GdkRGBA *wash, gboolean *halo);
+GdkRGBA seekey_style_wash(const char *theme, const GdkRGBA *palette_wash);
+
 /* Build the GTK CSS shared by the overlay and the GUI preview. */
 char *seekey_style_build_css(const SeekeyConfig *config);
 
