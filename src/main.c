@@ -782,7 +782,10 @@ static void activate(GtkApplication *app, gpointer user_data)
         g_print(_("seekey: input waits for login1 to verify an active, unlocked local session\n"));
         g_autofree char *default_path = NULL;
         const char *path = state->config.config_path;
-        if (!*path) path = default_path = seekey_default_save_path();
+        if (!*path) {
+            default_path = seekey_default_save_path();
+            path = default_path;
+        }
         g_autoptr(GFile) file = g_file_new_for_path(path);
         state->privacy_monitor = g_file_monitor_file(file, G_FILE_MONITOR_NONE, NULL, NULL);
         if (state->privacy_monitor)
