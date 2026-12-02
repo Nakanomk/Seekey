@@ -5,6 +5,8 @@ This directory contains templates for two independent AUR packages:
 - `seekey`: stable releases from immutable GitHub tags
 - `seekey-git`: the latest commit from the `main` branch
 
+The current release is [v0.3.1](https://github.com/Nakanomk/Seekey/releases/tag/v0.3.1). The upstream README and Wiki describe `main`, not a promise that the tagged `seekey` package includes those features. Neither package installs the optional niri port.
+
 Each subdirectory becomes its own AUR Git repository. Do not push the whole
 upstream Seekey repository to AUR.
 
@@ -105,12 +107,6 @@ Both AUR packages install `70-seekey-input.rules` under
 systemd-logind grants an ACL to the active local login session. It also keeps
 group `input` with mode `0660` as a compatibility fallback.
 
-Persistent `input` group membership is normally unnecessary. On sessions
-without working `uaccess`, users may explicitly join the group and log out/in:
+Prefer the active-session ACL. Persistent `input` group membership can let **other processes** under that account read keyboards and mice outside the graphical session; it is not a routine installation step.
 
-```sh
-sudo usermod -aG input "$USER"
-```
-
-Warn users that every `input` group member can read all keyboard and mouse
-events, including outside the active graphical session.
+On current `main`, file access alone does not authorize Seekey to capture. systemd-logind or elogind must identify a local, active, unlocked session belonging to the same user, and the device must belong to its seat. The `input` group cannot override these checks. A lock must be reported to login1; Seekey cannot detect password fields. See [Installation](https://github.com/Nakanomk/Seekey/wiki/Installation) for permission options and [Configuration](https://github.com/Nakanomk/Seekey/wiki/Configuration) for display privacy.

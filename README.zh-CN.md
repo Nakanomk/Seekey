@@ -4,8 +4,8 @@
 
 **一个轻量的 Wayland 按键可视化工具。**
 
-把最近的按键以悬浮气泡的形式锚定在屏幕底部——一眼看清快捷键、
-修饰键和正在输入的文字，又不会打断你的节奏。
+把最近的按键显示成悬浮气泡，或驱动屏幕底部的 Bongo Cat——一眼看清
+键盘活动，又不会打断你的节奏。
 
 ![image-20260627131530605](https://img.nkns.cc/2026/06/0de85ce2c0f23714d6743a3e4696fbca.png)
 
@@ -18,145 +18,61 @@
 [![All Contributors](https://img.shields.io/badge/all_contributors-3-orange.svg?style=flat-square)](#contributors-)
 <!-- ALL-CONTRIBUTORS-BADGE:END -->
 
-**[English](README.md)** · **[简体中文](README.zh-CN.md)** · **[📖 Wiki](https://github.com/Nakanomk/Seekey/wiki)**
+**[English](README.md)** · **[简体中文](README.zh-CN.md)** · **[📖 Wiki](https://github.com/Nakanomk/Seekey/wiki/Home.zh-CN)**
 
 </div>
 
 ---
 
-## ✨ 这是什么？
+## Seekey 显示什么
 
-Seekey 是一个 Linux Wayland 下的键盘可视化工具。它监听你的键盘
-（以及可选的鼠标），把最近几次按键画成圆角小气泡，贴在屏幕底边。
+录屏或现场演示时，Seekey 可以在不抢键盘焦点的情况下显示最近的快捷键。气泡可以加上点击和滚动；不想显示文字时，也可以让 Bongo Cat 在屏幕上按键。
 
-> 适合用来 **直播 / 录屏**、**现场教学**，或者只是发现你自己误触的
-> 修饰键和打错的字。
+**版本范围：**本页和 Wiki 介绍当前 `main`。最新正式版是 [v0.3.1](https://github.com/Nakanomk/Seekey/releases/tag/v0.3.1)；稳定包不一定包含下文的功能。
 
-它**不是**键盘记录器——只临时显示最近几个按键，直接从内核读取输入
-（`/dev/input/event*`），并且永远不会抢占键盘焦点。浮层是**点击穿透**
-的，不会挡住下面的任何东西。
+## 安装或从源码运行
 
----
-
-## 🚀 快速上手
+**普通安装。** Arch 用户可从 AUR 选择 `seekey`（正式版）或 `seekey-git`（构建 `main`）。也可在克隆的 Seekey 仓库中运行：
 
 ```sh
-make                       # 编译
-./seekey --init-config     # 生成一个 ./seekey.ini 起点（可选）
-./seekey --config-gui      # 打开图形配置菜单
-./seekey --config-tui      # 在终端里改设置（可选）
-./seekey                   # 运行
+./install.sh
 ```
 
-按键时屏幕底部会出现气泡。在气泡模式下运行 `./seekey --show-mouse`，或在
-`[general]` 中设 `show-mouse=true`，还可显示鼠标点击、触控板轻点和滚动。
-仅移动指针不会产生气泡。
+默认将程序安装到 `~/.local/bin`；安装缺少的依赖或写入系统 udev 规则仍可能需要 sudo。普通安装**不会**安装或替换 niri。桌面入口使用 `--xdg`，首次打开可以选择以后进入设置还是直接显示浮层。
 
-> ⚠️ **第一次运行没有气泡？** 多半是没权限读 `/dev/input/event*`。
-> 最简单的办法是跑 `./install.sh`，它会通过 udev 为当前本地会话配置 ACL；
-> 不支持 `uaccess` 的系统可显式使用 `--input-group` 回退。详见
-> [问题排查](https://github.com/Nakanomk/Seekey/wiki/Troubleshooting)。
-
-键盘和鼠标事件节点会在运行时持续监视。重新插入 USB 键盘、切换扩展坞或更换
-输入设备都不需要重启 Seekey。即使启动时没有可读键盘，占位气泡也会保留，
-Seekey 会在热插拔或权限变化后继续重试。
-
----
-
-## 🌟 亮点
-
-| | |
-|---|---|
-| 🖥️ **任何 Wayland 合成器都能跑** | 通过 `libevdev` 读输入，不走 Wayland 键盘协议——不需要为每个桌面单独适配。 |
-| 📌 **贴边不挡事** | 在 niri / Hyprland / Sway / river / Wayfire / labwc 上用 `gtk4-layer-shell` 钉在底边，切工作区也不动。还会记住上次在哪台显示器。 |
-| 🪟 **优雅降级** | 在 GNOME / KDE 上跑成一个透明窗口，并明确告诉你哪些设置在这种模式下不生效。 |
-| 🖱️ **点击穿透** | 点击会直接穿透到下面的应用，键盘焦点也永远不会被抢。 |
-| 🎨 **开箱即好看** | 七个内置主题（default / nord / dracula / catppuccin / monokai / light / matugen）+ 自定义颜色 + 自定义按键图标。 |
-| 🖼️ **认识 Matugen** | 在 GUI/TUI 里选择 Matugen，或直接写 `@matugen:<role>`；配色跟随壁纸，缺失角色会安全回退。 |
-| ⚙️ **真 fuzzel 菜单** | 设置菜单以真正的 fuzzel 会话运行，自动继承你的 fuzzel 主题；没有 fuzzel 时回退到内置 GTK 菜单。 |
-| ⌨️ **TUI 配置编辑器** | 在终端里浏览、修改和保存所有设置，并始终保留一个屏上浮层。 |
-| 🔒 **输入隐私模式** | 可正常显示打字、用一个固定标签代替整段输入，或隐藏普通字符而保留快捷键。 |
-
----
-
-## 📦 安装
-
-最省事的是用自带的安装脚本——它会识别发行版、装编译依赖、编译、
-安装到 `~/.local/bin`，并配好输入权限：
+**只编译，不安装。** 装好[编译依赖](https://github.com/Nakanomk/Seekey/wiki/Build-from-Source.zh-CN) 后，在源码目录运行：
 
 ```sh
-./install.sh                # 用户安装（默认）
-./install.sh --system       # 系统安装到 /usr/local（需 sudo）
-./install.sh --uninstall    # 卸载
+make
+./seekey --config seekey.ini.example --validate-config
+./seekey --xdg --config-gui
 ```
 
-安装时还会创建 Seekey 桌面入口。第一次从应用菜单启动时，可以选择以后
-默认打开设置菜单，或直接启动按键浮层。`seekey --config-gui` 始终会打开设置。
+终端编辑器用 `--config-tui`。`--config PATH` 优先于 `--xdg`；两者都不传时，只读取工作目录中已有的 `seekey.ini`，否则使用内置默认值。安装后用 `seekey --xdg` 启动浮层，即可与桌面菜单共用配置。
 
-设置菜单由真正的 [fuzzel](https://codeberg.org/dnkl/fuzzel) 会话驱动
-（fuzzel ≥ 1.11），外观和行为与你的启动器完全一致，并直接沿用你的
-`fuzzel.ini`——包括其中由 Matugen 写入的颜色。fuzzel 是可选的运行时依赖：
-缺失、版本过旧或配置损坏时，Seekey 会回退到内置 GTK 菜单，页面相同并带有
-实时预览。
+## 当前 main 的功能
 
-存在 `~/.cache/matugen/colors.json` 时，GUI 根菜单还会提供**使用 Matugen
-配色**，用于设置按键浮层本身。显式指定的 `--matugen <path>` 会继续传给实时
-预览和由 GUI 启动的浮层，不会退回默认缓存。
+- **气泡与猫。** `--show-mouse` 在气泡中加入鼠标按键、触控板轻点和滚动，不显示指针移动。`--visual-mode bongocat` 在固定 US 字样的 105 键键盘上显示按住的键。[配置指南](https://github.com/Nakanomk/Seekey/wiki/Configuration.zh-CN) 解释输入合并、猫爪选择与内置键位映射的限制。
+- **胶囊轮廓。** 平面和光学气泡默认都是 `key-radius=auto`；数值 `0` 到 `80` 只改平面圆角。`swap-accent-edge` 交换普通及占位气泡的填充与描边，并改变玻璃色调；不改文字、调色板或两道光学边缘光。
+- **可选的 StackLife 材质。** 只有补丁 niri 能在 layer-shell 气泡后折射已合成的实际场景。Seekey 只提交几何、颜色和透明度，不传按键标签，也收不到像素。[niri 上的 StackLife 光学材质](https://github.com/Nakanomk/Seekey/wiki/StackLife-on-niri.zh-CN) 说明如何安装、跟随更新或切回发行版启动路径。
+- **配色与动作图标。** Matugen 原生 JSON 不需要模板。动态主题和 `@matugen:` 引用会实时使用有效的新调色板，更新失败则保留上一份颜色。Fn 快捷键按 Linux 上报的实际动作（如亮度调节）显示，不按 F 键编号猜测。
+- **编辑器。** 图形菜单使用 fuzzel ≥ 1.11，或回退到内置 GTK 后端。未保存的外观在不读取输入设备的合成预览中显示；若已有真实浮层，则保留真实浮层，不用未保存的设置重绘它。一般外观修改在重启浮层后生效。
 
-编辑器始终只保留一个可见的按键渲染面。真实输入浮层已经运行时，会继续显示它
-并跳过样例预览；没有真实浮层时才启动实时样例。GUI 中关闭真实浮层后会立即补上
-样例，启动真实浮层前则先销毁样例，不再出现两层显示框。
+## 隐私与桌面兼容
 
-演示密码框或其他敏感输入时，可以在 GUI/TUI 或配置文件中设置
-`typing-display`：
+有设备权限，**不等于获准采集**。Seekey 还要通过 login1（systemd-logind 或 elogind）确认本地会话属于同一用户、活动且未锁定，并核对设备席位。失去授权时关闭读取设备，清空队列、屏上内容和猫的按住状态。优先使用活动会话的 `uaccess`；持久 `input` 组权限会让其他程序也能读取设备，而且不能绕过 Seekey 的校验。
 
-```ini
-[general]
-typing-display=masked  # full、masked 或 off
-```
+`typing-display` 默认是 `full`。`masked` 对每段打字只显示固定标签，不显示字数；`off` 隐藏普通字符，不隐藏明确快捷键或非文字动作。保护也覆盖产生字符的 AltGr／含义不明的 Ctrl+Alt、ISO 和小键盘字符、调试输出及猫爪高亮。编辑器可实时收紧隐私，但写盘和收到运行中浮层的确认是两件事；要放宽须重启。**完全不能暴露活动时，请停止浮层：**Seekey 不能识别密码框，也不能识别桌面未向 login1 报告的锁屏。
 
-`masked` 始终只显示一个固定的 `<若干字符>` 气泡，不泄露文字内容或字符
-数量；`off` 完全隐藏普通字符，但快捷键组合和非文字按键仍会显示。启用隐私
-模式后，`--debug-input` 也不会输出普通字符对应的调试行。
+layer-shell 定位与 StackLife 光学能力是两回事。KWin Wayland 可以支持 layer-shell；普通 niri 仍然显示平面材质。没有 layer-shell 时，`auto` 使用普通窗口，位置受桌面规则约束。高对比度、节能或关闭光学效果时也保留平面气泡。
 
-文字拼接目前使用内置的美式 evdev 键位映射。其他布局下的按键名和快捷键仍可
-正常显示，但拼接文字可能与非美式布局或输入法最终输入的内容不同；详见
-[问题排查](https://github.com/Nakanomk/Seekey/wiki/Troubleshooting#拼接文字与键盘布局不一致)。
+## Wiki 导航
 
-想自己手动编译？看 wiki 里的
-[从源码编译](https://github.com/Nakanomk/Seekey/wiki/Build-from-Source)。
-
----
-
-## 📚 接下来去哪
-
-README 故意写得很短，其余内容都在
-**[📖 Wiki](https://github.com/Nakanomk/Seekey/wiki)** 里：
-
-**入门**
-- [安装](https://github.com/Nakanomk/Seekey/wiki/Installation) —— `install.sh` 选项、各发行版依赖、输入权限
-- [从源码编译](https://github.com/Nakanomk/Seekey/wiki/Build-from-Source) —— 手动编译、依赖、Makefile 目标
-- [配置](https://github.com/Nakanomk/Seekey/wiki/Configuration) —— 配置文件、查找顺序、常用设置
-- [配置项参考](https://github.com/Nakanomk/Seekey/wiki/Configuration-Reference) —— 每个键的类型、范围和默认值
-- [GUI 编辑器](https://github.com/Nakanomk/Seekey/wiki/GUI-Editor) —— 图形菜单和 desktop 启动行为
-- [TUI 编辑器](https://github.com/Nakanomk/Seekey/wiki/TUI-Editor) —— `--config-tui` 的快捷键
-
-**行为与兼容性**
-- [合成器兼容性](https://github.com/Nakanomk/Seekey/wiki/Compositor-Compatibility) —— 各桌面的 layer-shell 与降级情况
-- [窗口位置](https://github.com/Nakanomk/Seekey/wiki/Window-Position) —— 锚定、多显示器、点击穿透、GNOME/KDE 固定
-- [开机自启](https://github.com/Nakanomk/Seekey/wiki/Autostart) —— 让 seekey 跟你的合成器一起启动
-
-**外观**
-- [主题与图标](https://github.com/Nakanomk/Seekey/wiki/Themes-and-Icons) —— 预设、自定义颜色、自定义按键字形
-- [Matugen 集成](https://github.com/Nakanomk/Seekey/wiki/Matugen-Integration) —— 跟随壁纸的配色
-
-**给贡献者**
-- [架构](https://github.com/Nakanomk/Seekey/wiki/Architecture) —— 代码是怎么组织的 *（看不懂源码就先看这个）*
-- [测试](https://github.com/Nakanomk/Seekey/wiki/Testing) —— 跑测试、理解单元测试
-- [多语言](https://github.com/Nakanomk/Seekey/wiki/Translations) —— 添加新翻译
-
-**参考**
-- [问题排查](https://github.com/Nakanomk/Seekey/wiki/Troubleshooting) —— 输入权限、降级模式、没有气泡等
+- **安装：**[安装指南](https://github.com/Nakanomk/Seekey/wiki/Installation.zh-CN) · [从源码编译](https://github.com/Nakanomk/Seekey/wiki/Build-from-Source.zh-CN) · [自启动](https://github.com/Nakanomk/Seekey/wiki/Autostart.zh-CN)
+- **配置：**[使用指南](https://github.com/Nakanomk/Seekey/wiki/Configuration.zh-CN) · [字段参考](https://github.com/Nakanomk/Seekey/wiki/Configuration-Reference.zh-CN) · [GUI](https://github.com/Nakanomk/Seekey/wiki/GUI-Editor.zh-CN) · [TUI](https://github.com/Nakanomk/Seekey/wiki/TUI-Editor.zh-CN)
+- **外观：**[主题与图标](https://github.com/Nakanomk/Seekey/wiki/Themes-and-Icons.zh-CN) · [Matugen](https://github.com/Nakanomk/Seekey/wiki/Matugen-Integration.zh-CN) · [niri 上的 StackLife](https://github.com/Nakanomk/Seekey/wiki/StackLife-on-niri.zh-CN)
+- **桌面：**[合成器兼容性](https://github.com/Nakanomk/Seekey/wiki/Compositor-Compatibility.zh-CN) · [窗口位置](https://github.com/Nakanomk/Seekey/wiki/Window-Position.zh-CN) · [问题排查](https://github.com/Nakanomk/Seekey/wiki/Troubleshooting.zh-CN)
+- **参与开发：**[架构](https://github.com/Nakanomk/Seekey/wiki/Architecture.zh-CN) · [测试](https://github.com/Nakanomk/Seekey/wiki/Testing.zh-CN) · [翻译](https://github.com/Nakanomk/Seekey/wiki/Translations.zh-CN)
 
 ---
 
@@ -196,6 +112,6 @@ README 故意写得很短，其余内容都在
 
 ## 📄 许可证
 
-MIT —— 见 [LICENSE](LICENSE)。
+Seekey 本体使用 [MIT 许可证](LICENSE)。[Bongo Cat 素材](data/bongocat/SOURCE.json) 有[单独的 MIT 声明](data/bongocat/LICENSE-MIT)；[可选合成器移植](contrib/niri/README.md) 保留其[各自的许可与来源](contrib/niri/licenses/)。
 
 </div>

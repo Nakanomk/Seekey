@@ -1,15 +1,27 @@
 # Seekey configuration
 #
-# Seekey reads configuration from ./seekey.ini in the current working
-# directory (project-local). Use `./seekey --init-config` to create one
-# with defaults. Pass `--config <path>` to use a different file.
+# Selection: --config PATH > explicit --xdg > existing ./seekey.ini > defaults.
+# --xdg selects $XDG_CONFIG_HOME/seekey/config.ini (normally ~/.config/seekey/config.ini).
+# A missing XDG file uses defaults; plain seekey does not search XDG. The desktop entry uses --xdg.
+# An explicit --config file must exist to run, print or validate. A new path can be
+# created by --init-config or by saving in an editor. To check this example:
+# ./seekey --config seekey.ini.example --validate-config
 #
-# Comments: lines starting with `#` or `;` are ignored.
+# Comments belong on their own lines starting with #.
 
 [general]
 # ---------------------------------------------------------------------------
 # Common settings (most users only need to touch these)
 # ---------------------------------------------------------------------------
+
+# Overlay renderer:
+#   bubbles   show recent keys and grouped typing as text bubbles
+#   bongocat  highlight held keys and move the classic cat's paws onto them
+# Each paw follows its latest still-held key and falls back on release.
+# Uses 105 physical key positions with fixed US legends, not the input language.
+# Left typing keys use the left paw; right keys, navigation, numpad and Space
+# use the right paw. For readable full-keyboard legends, use bongo-height=360..480.
+visual-mode=bubbles
 
 # How long a key bubble stays visible (milliseconds).
 duration-ms=1200
@@ -21,12 +33,18 @@ typing-idle-ms=650
 #   full   show and group typed characters normally
 #   masked show one fixed <Some Characters> label without revealing length
 #   off    hide ordinary typed characters; shortcuts and non-text keys remain
+# This also filters character-producing AltGr/ambiguous Ctrl+Alt and ISO/numpad
+# characters from debug output and cat highlights. It cannot detect a password field.
+# Stop the overlay if no activity may be visible. Editors can tighten privacy live;
+# saving to disk is not confirmation from the overlay. Relaxing requires a restart.
+# Reading requires both device access and an active, unlocked local login1 session
+# of the same user on the device's seat. An unreported lock cannot be detected.
 typing-display=full
 
 # Fade animation length when disappear=fade. Set to 0 to skip the fade.
 fade-ms=180
 
-# Bottom margin in layer-shell mode (pixels from the bottom edge).
+# Example bottom margin in layer-shell mode (pixels). The built-in default is 0.
 margin=96
 
 # Horizontal offset from the anchored left/right edge. Ignored when align=center.
@@ -47,10 +65,12 @@ layer-shell=auto
 
 # Built-in color theme. Individual [style] color keys override the preset.
 # Presets: default, nord, dracula, catppuccin, monokai, light, matugen
-# The matugen preset reads ~/.cache/matugen/colors.json by default.
+# The matugen preset follows the selected palette file; see the end of this example.
 theme=default
 
-# Stack repeated identical bubbles as "Ctrl+C x3" instead of separate bubbles.
+# Stack consecutive matching shortcuts, mouse buttons or scroll directions as xN.
+# Repeated physical presses extend the bubble's lifetime; kernel autorepeat is not
+# a new press. Wheels count detents; touchpad/high-resolution-only scrolling counts pulses.
 merge-repeats=true
 
 # Update a modifier-only bubble when more modifiers or a non-modifier key is
@@ -74,13 +94,21 @@ disappear=fade
 
 spacing=7
 overlay-padding=12
+# Cat height in logical pixels when visual-mode=bongocat (48..480).
+bongo-height=120
+
 
 # Minimum bubble width (0 = content-based, otherwise pixels).
 key-min-width=0
 
 key-padding-x=14
 key-padding-y=8
-key-radius=12
+# auto follows the capsule at every height. Numeric radii affect only the flat face; 0 is square.
+key-radius=auto
+# Original StackLife optics on patched niri; stock compositors keep the flat face.
+liquid-glass=true
+# Swap normal/placeholder fill and outline and the glass tint, not text, raw palette or rim lights.
+swap-accent-edge=false
 key-border-width=1
 key-font-px=20
 key-font-weight=700
@@ -99,21 +127,21 @@ typing-max-width=480
 #   Acceptable values: #rrggbb, named CSS colors, rgba(...),
 #   alpha(#rrggbb, 0.86), or @matugen:<role>.
 # ---------------------------------------------------------------------------
-foreground=#f7f7f2
-background=alpha(#111318, 0.86)
-border-color=alpha(#ffffff, 0.18)
+# foreground=#f7f7f2
+# background=alpha(#111318, 0.86)
+# border-color=alpha(#ffffff, 0.18)
 
 # GTK CSS box-shadow. Examples:
 #   0 7px 22px rgba(0, 0, 0, 0.30)
 #   0 4px 10px black
-shadow=0 7px 22px alpha(#000000, 0.30)
+# shadow=0 7px 22px alpha(#000000, 0.30)
 
 # Placeholder bubble (shown when no keys are pressed; helps position
 # the fallback window). Style is fully themable too.
 placeholder-text=Seekey
-placeholder-foreground=alpha(#f7f7f2, 0.74)
-placeholder-background=alpha(#111318, 0.56)
-placeholder-border-color=alpha(#ffffff, 0.14)
+# placeholder-foreground=alpha(#f7f7f2, 0.74)
+# placeholder-background=alpha(#111318, 0.56)
+# placeholder-border-color=alpha(#ffffff, 0.14)
 
 # ---------------------------------------------------------------------------
 # Optional: override key icons with Unicode glyphs
@@ -134,20 +162,23 @@ Up=⬆
 Down=⬇
 Left=⬅
 Right=➡
+# Fn-row actions use the reported Linux action, not the printed F-number.
+# Use a readable label or an evdev KEY_* alias. Do not quote the glyph.
+# Brightness Up=☀
+# KEY_MUTE=×
 
 # ---------------------------------------------------------------------------
-# Optional: Matugen integration
-#   Any color field in this file can use the @matugen:<role> syntax
-#   to pull a color from matugen's colors.json (default at
-#   ~/.cache/matugen/colors.json). Append @<float> to wrap the result in
-#   alpha(...). See the wiki (Matugen Integration page) for full details.
-#
-#   Uncomment the lines below to enable; the values shown are illustrative.
+# Matugen: theme=matugen or individual @matugen:<role> references are dynamic.
+# Accepts native JSON (including v4 nested colors) and flat role templates.
+# A non-null default scheme wins; otherwise use the declared light/dark mode,
+# then is_dark_mode, then dark. No template or wallpaper command is required.
+# Path: --matugen PATH, then nonempty MATUGEN_COLORS, then
+# ${XDG_CACHE_HOME:-$HOME/.cache}/matugen/colors.json (one cache root, not a search).
+# An absent implicit palette is quiet; malformed implicit input warns. An unusable
+# explicit --matugen file fails startup. While running, a failed reload keeps the
+# last good colors; literal overrides stay fixed. Replace the selected file atomically.
+# The preset prefers primary_container/on_primary_container, then a complete
+# surface/on_surface pair, then static defaults. Leave color keys commented to inherit.
+# For a single dynamic override, place a line like this in [style]:
+# border-color=@matugen:outline@0.72
 # ---------------------------------------------------------------------------
-# [style]
-# foreground=@matugen:on_surface
-# background=@matugen:surface@0.86
-# border-color=@matugen:outline
-# placeholder-foreground=@matugen:on_surface@0.74
-# placeholder-background=@matugen:surface@0.56
-# placeholder-border-color=@matugen:outline_variant
