@@ -1,11 +1,13 @@
 pkgbase = seekey
 	pkgdesc = Wayland keyboard visualizer with floating key bubbles
-	pkgver = 0.3.1
+	pkgver = 0.3.2
 	pkgrel = 1
 	url = https://github.com/Nakanomk/Seekey
 	install = seekey.install
 	arch = x86_64
 	license = MIT
+	checkdepends = dbus
+	checkdepends = xorg-server-xvfb
 	makedepends = gettext
 	makedepends = pkgconf
 	depends = cairo
@@ -15,13 +17,16 @@ pkgbase = seekey
 	depends = gtk4-layer-shell
 	depends = json-glib
 	depends = libevdev
+	depends = libgcc
 	depends = libinput>=1.19
 	depends = ncurses
 	depends = pango
+	depends = systemd-libs
+	depends = wayland
 	optdepends = fuzzel: native settings menu for --config-gui (a built-in GTK menu is used without it)
-	source = seekey-0.3.1.tar.gz::https://github.com/Nakanomk/Seekey/archive/refs/tags/v0.3.1.tar.gz
+	source = seekey-0.3.2.tar.gz::https://github.com/Nakanomk/Seekey/archive/refs/tags/v0.3.2.tar.gz
 	source = 70-seekey-input.rules
-	sha256sums = bd6e2d73b6fa175f1be413a47e80fe68f25349e6f4a19cdf044da67fc276f9db
+	sha256sums = 16acfc903f5c534d04e23841b9852562e72bbcf69231f31c620a6af986a05c78
 	sha256sums = b570a8b92fc07b934e8aff5bf723a7e07e4494ab01c11ce87fa7b67c3f5ec4d1
 
 pkgname = seekey

@@ -1,7 +1,7 @@
 # Maintainer: Nakanomk <56832666+Nakanomk@users.noreply.github.com>
 
 pkgname=seekey-git
-pkgver=0.3.1.r42.g7dba2a3
+pkgver=0.3.2.r48.g1486822
 pkgrel=1
 pkgdesc='Wayland keyboard visualizer with floating key bubbles (git version)'
 arch=('x86_64')
@@ -15,6 +15,7 @@ depends=(
   'gtk4-layer-shell'
   'json-glib'
   'libevdev'
+  'libgcc'
   'libinput>=1.19'
   'ncurses'
   'pango'
@@ -26,6 +27,7 @@ makedepends=(
   'git'
   'pkgconf'
 )
+checkdepends=('dbus' 'xorg-server-xvfb')
 optdepends=(
   'fuzzel: native settings menu for --config-gui (a built-in GTK menu is used without it)'
 )
@@ -60,7 +62,8 @@ build() {
 }
 
 check() {
-  make -C seekey check
+  GDK_BACKEND=x11 GSK_RENDERER=cairo GTK_A11Y=none \
+    xvfb-run -a dbus-run-session -- make -C seekey check
 }
 
 package() {
