@@ -30,6 +30,7 @@ typedef struct {
     guint *uint_target;
     guint min, max, step;
     guint default_uint;
+    const char *max_name; /* Optional named final step after the numeric range. */
     char *string_target;
     gsize string_size;
     char default_string[128];
@@ -57,7 +58,7 @@ void   tui_build_fields(TuiField *out, size_t *out_count, SeekeyConfig *config);
 size_t tui_count_in_group(const TuiField *fields, size_t count, TuiGroup g);
 
 /* Total number of fields built by tui_build_fields (for assertions). */
-#define TUI_FIELD_COUNT 35
+#define TUI_FIELD_COUNT 39
 
 /* Open the interactive TUI editor. Returns TRUE if no error. On error
  * sets `error` and TUI has been torn down. */

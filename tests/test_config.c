@@ -25,10 +25,14 @@ static void test_set_defaults_all_fields(void)
     TEST_ASSERT_TRUE(c.merge_repeats);
     TEST_ASSERT_TRUE(c.merge_modifiers);
     TEST_ASSERT_FALSE(c.show_mouse);
+    TEST_ASSERT_TRUE(c.liquid_glass);
+    TEST_ASSERT_FALSE(c.swap_accent_edge);
     TEST_ASSERT_EQUAL_STRING("right", c.align);
     TEST_ASSERT_EQUAL_STRING("fade", c.disappear);
     TEST_ASSERT_EQUAL_STRING("auto", c.layer_shell);
     TEST_ASSERT_EQUAL_STRING("full", c.typing_display);
+    TEST_ASSERT_EQUAL_STRING("bubbles", c.visual_mode);
+    TEST_ASSERT_EQUAL_UINT(120, c.bongo_height);
     TEST_ASSERT_EQUAL_STRING("default", c.theme);
     TEST_ASSERT_EQUAL_STRING("inherit", c.key_font_family);
     TEST_ASSERT_EQUAL_UINT(0, c.icon_override_count);
@@ -245,6 +249,48 @@ static void test_parse_args_typing_display(void)
     g_clear_error(&err);
 }
 
+static void test_parse_args_bongo_options(void)
+{
+    SeekeyConfig c;
+    seekey_config_set_defaults(&c);
+    int argc = 5;
+    char *args[] = {
+        "seekey", "--visual-mode", "bongocat", "--bongo-height", "48"};
+    char **argv = args;
+    GError *err = NULL;
+    TEST_ASSERT_TRUE(seekey_parse_args(&c, &argc, &argv, &err));
+    TEST_ASSERT_NULL(err);
+    TEST_ASSERT_EQUAL_STRING("bongocat", c.visual_mode);
+    TEST_ASSERT_EQUAL_UINT(48, c.bongo_height);
+
+    seekey_config_set_defaults(&c);
+    argc = 3;
+    char *max_args[] = {"seekey", "--bongo-height", "480"};
+    argv = max_args;
+    TEST_ASSERT_TRUE(seekey_parse_args(&c, &argc, &argv, &err));
+    TEST_ASSERT_NULL(err);
+    TEST_ASSERT_EQUAL_UINT(480, c.bongo_height);
+
+    struct {
+        int argc;
+        char *argv[4];
+    } bad[] = {
+        {3, {"seekey", "--visual-mode", "unknown", NULL}},
+        {2, {"seekey", "--visual-mode", NULL, NULL}},
+        {3, {"seekey", "--bongo-height", "47", NULL}},
+        {3, {"seekey", "--bongo-height", "481", NULL}},
+        {2, {"seekey", "--bongo-height", NULL, NULL}},
+    };
+    for (guint i = 0; i < G_N_ELEMENTS(bad); i++) {
+        seekey_config_set_defaults(&c);
+        argc = bad[i].argc;
+        argv = bad[i].argv;
+        TEST_ASSERT_FALSE(seekey_parse_args(&c, &argc, &argv, &err));
+        TEST_ASSERT_NOT_NULL(err);
+        g_clear_error(&err);
+    }
+}
+
 static void test_parse_args_rejects_option_as_path(void)
 {
     SeekeyConfig c;
@@ -339,6 +385,8 @@ static void test_load_typing_max_width_zero(void)
     TEST_ASSERT_TRUE(seekey_config_load(&c, &err));
     TEST_ASSERT_NULL(err);
     TEST_ASSERT_EQUAL_UINT(0, c.typing_max_width);
+    TEST_ASSERT_EQUAL_STRING("bubbles", c.visual_mode);
+    TEST_ASSERT_EQUAL_UINT(120, c.bongo_height);
 
     g_free(path);
 }
@@ -374,6 +422,8 @@ static void test_reload_preserves_paths_and_is_transactional(void)
     seekey_config_set_defaults(&c);
     g_strlcpy(c.config_path, path, sizeof(c.config_path));
     c.duration_ms = 5000;
+    c.explicit_config = TRUE;
+    c.xdg_config = TRUE;
 
     GError *err = NULL;
     TEST_ASSERT_TRUE(seekey_config_reload(&c, &err));
@@ -381,14 +431,20 @@ static void test_reload_preserves_paths_and_is_transactional(void)
     TEST_ASSERT_EQUAL_UINT(800, c.duration_ms);
     TEST_ASSERT_EQUAL_STRING(path, c.config_path);
     TEST_ASSERT_EQUAL_STRING("", c.matugen_path);
+    TEST_ASSERT_TRUE(c.explicit_config);
+    TEST_ASSERT_TRUE(c.xdg_config);
 
     TEST_ASSERT_TRUE(g_file_set_contents(
-        path, "[general]\nduration-ms=99999\n", -1, &err));
+        path,
+        "[general]\nduration-ms=900\nvisual-mode=unknown\n",
+        -1, &err));
     TEST_ASSERT_NULL(err);
     c.duration_ms = 1700;
+    g_strlcpy(c.visual_mode, "bongocat", sizeof(c.visual_mode));
     TEST_ASSERT_FALSE(seekey_config_reload(&c, &err));
     TEST_ASSERT_NOT_NULL(err);
     TEST_ASSERT_EQUAL_UINT(1700, c.duration_ms);
+    TEST_ASSERT_EQUAL_STRING("bongocat", c.visual_mode);
     TEST_ASSERT_EQUAL_STRING(path, c.config_path);
     g_clear_error(&err);
 
@@ -402,6 +458,8 @@ static void test_load_save_roundtrip(void)
     c.duration_ms = 2500;
     c.typing_idle_ms = 900;
     g_strlcpy(c.typing_display, "masked", sizeof(c.typing_display));
+    g_strlcpy(c.visual_mode, "bongocat", sizeof(c.visual_mode));
+    c.bongo_height = 184;
     c.theme[0] = '\0';
     g_strlcpy(c.theme, "nord", sizeof(c.theme));
     seekey_config_apply_theme(&c, "nord");
@@ -428,6 +486,8 @@ static void test_load_save_roundtrip(void)
     TEST_ASSERT_EQUAL_UINT(2500, c2.duration_ms);
     TEST_ASSERT_EQUAL_UINT(900, c2.typing_idle_ms);
     TEST_ASSERT_EQUAL_STRING("masked", c2.typing_display);
+    TEST_ASSERT_EQUAL_STRING("bongocat", c2.visual_mode);
+    TEST_ASSERT_EQUAL_UINT(184, c2.bongo_height);
     TEST_ASSERT_EQUAL_STRING("nord", c2.theme);
     TEST_ASSERT_FALSE(c2.merge_repeats);
     TEST_ASSERT_EQUAL_UINT(42, c2.key_min_width);
@@ -482,6 +542,34 @@ static void test_load_invalid_typing_display_fails(void)
     TEST_ASSERT_NOT_NULL(err);
     g_clear_error(&err);
     g_free(path);
+}
+
+static void test_load_invalid_bongo_options_fails(void)
+{
+    const char *names[] = {
+        "visual-unknown.ini",
+        "visual-empty.ini",
+        "bongo-height-low.ini",
+        "bongo-height-high.ini",
+    };
+    const char *contents[] = {
+        "[general]\nvisual-mode=unknown\n",
+        "[general]\nvisual-mode=\n",
+        "[style]\nbongo-height=47\n",
+        "[style]\nbongo-height=481\n",
+    };
+
+    for (guint i = 0; i < G_N_ELEMENTS(contents); i++) {
+        char *path = test_write_file(names[i], contents[i]);
+        SeekeyConfig c;
+        seekey_config_set_defaults(&c);
+        g_strlcpy(c.config_path, path, sizeof(c.config_path));
+        GError *err = NULL;
+        TEST_ASSERT_FALSE(seekey_config_load(&c, &err));
+        TEST_ASSERT_NOT_NULL(err);
+        g_clear_error(&err);
+        g_free(path);
+    }
 }
 
 static void test_load_invalid_boolean_fails(void)
@@ -719,7 +807,7 @@ static void test_save_preserves_sparse_theme_inheritance(void)
     g_strlcpy(c.config_path, path, sizeof(c.config_path));
     GError *err = NULL;
     TEST_ASSERT_TRUE(seekey_config_load(&c, &err));
-    TEST_ASSERT_EQUAL_STRING("alpha(#5e81ac, 0.92)", c.background);
+    TEST_ASSERT_EQUAL_STRING(seekey_config_theme_lookup("nord")->background, c.background);
 
     g_strlcpy(c.foreground, "#123456", sizeof(c.foreground));
     TEST_ASSERT_TRUE(seekey_config_save(&c, &err));
@@ -741,7 +829,7 @@ static void test_save_preserves_sparse_theme_inheritance(void)
     g_strlcpy(reloaded.config_path, path, sizeof(reloaded.config_path));
     TEST_ASSERT_TRUE(seekey_config_load(&reloaded, &err));
     TEST_ASSERT_EQUAL_STRING("#123456", reloaded.foreground);
-    TEST_ASSERT_EQUAL_STRING("alpha(#6272a4, 0.92)", reloaded.background);
+    TEST_ASSERT_EQUAL_STRING(seekey_config_theme_lookup("dracula")->background, reloaded.background);
     TEST_ASSERT_NULL(err);
     g_free(path);
 }
@@ -752,10 +840,20 @@ static void test_theme_apply_known(void)
 {
     SeekeyConfig c;
     seekey_config_set_defaults(&c);
-    TEST_ASSERT_TRUE(seekey_config_apply_theme(&c, "dracula"));
-    TEST_ASSERT_EQUAL_STRING("#f8f8f2", c.foreground);
-    TEST_ASSERT_EQUAL_STRING("alpha(#6272a4, 0.92)", c.background);
-    TEST_ASSERT_EQUAL_STRING("alpha(#bd93f9, 0.72)", c.border_color);
+    const struct { const char *theme, *accent; } palettes[] = {
+        {"nord", "#88c0d0"}, {"dracula", "#bd93f9"},
+        {"catppuccin", "#cba6f7"}, {"monokai", "#a6e22e"},
+    };
+    for (guint i = 0; i < G_N_ELEMENTS(palettes); i++) {
+        TEST_ASSERT_TRUE(seekey_config_apply_theme(&c, palettes[i].theme));
+        TEST_ASSERT_NOT_NULL(strstr(c.background, palettes[i].accent));
+        TEST_ASSERT_NOT_NULL(strstr(c.placeholder_background, palettes[i].accent));
+        TEST_ASSERT_NULL(strstr(c.border_color, palettes[i].accent));
+        TEST_ASSERT_NULL(strstr(c.placeholder_border_color, palettes[i].accent));
+        GdkRGBA ink;
+        TEST_ASSERT_TRUE(gdk_rgba_parse(&ink, c.foreground));
+        TEST_ASSERT_TRUE(MAX(MAX(ink.red, ink.green), ink.blue) < .25);
+    }
 }
 
 static void test_theme_apply_matugen(void)
@@ -763,9 +861,9 @@ static void test_theme_apply_matugen(void)
     SeekeyConfig c;
     seekey_config_set_defaults(&c);
     TEST_ASSERT_TRUE(seekey_config_apply_theme(&c, "matugen"));
-    TEST_ASSERT_EQUAL_STRING("@matugen:on_surface", c.foreground);
-    TEST_ASSERT_EQUAL_STRING("@matugen:surface@0.86", c.background);
-    TEST_ASSERT_EQUAL_STRING("@matugen:outline@0.45", c.border_color);
+    TEST_ASSERT_EQUAL_STRING("@matugen:on_primary_container", c.foreground);
+    TEST_ASSERT_EQUAL_STRING("@matugen:primary_container@0.94", c.background);
+    TEST_ASSERT_EQUAL_STRING("@matugen:outline@0.72", c.border_color);
 }
 
 static void test_theme_unknown_keeps_current(void)
@@ -798,6 +896,24 @@ static void test_init_creates_file(void)
     TEST_ASSERT_TRUE(seekey_config_init(&c, FALSE, &err));
     TEST_ASSERT_NULL(err);
     TEST_ASSERT_TRUE(g_file_test(path, G_FILE_TEST_EXISTS));
+    g_autoptr(GKeyFile) ini = g_key_file_new();
+    TEST_ASSERT_TRUE(g_key_file_load_from_file(ini, path, G_KEY_FILE_NONE, &err));
+    g_autofree char *radius = g_key_file_get_string(ini, "style", "key-radius", NULL);
+    TEST_ASSERT_EQUAL_STRING("auto", radius);
+    /* Changing just the theme in a generated config must change its face. */
+    g_key_file_set_string(ini, "general", "theme", "nord");
+    TEST_ASSERT_TRUE(g_key_file_save_to_file(ini, path, &err));
+    TEST_ASSERT_TRUE(seekey_config_reload(&c, &err));
+    TEST_ASSERT_EQUAL_STRING(seekey_config_theme_lookup("nord")->background, c.background);
+    TEST_ASSERT_EQUAL_UINT(SEEKEY_RADIUS_AUTO, c.key_radius);
+    g_key_file_set_integer(ini, "style", "key-radius", 80);
+    TEST_ASSERT_TRUE(g_key_file_save_to_file(ini, path, &err));
+    TEST_ASSERT_TRUE(seekey_config_reload(&c, &err));
+    TEST_ASSERT_EQUAL_UINT(80, c.key_radius);
+    g_key_file_set_integer(ini, "style", "key-radius", 81);
+    TEST_ASSERT_TRUE(g_key_file_save_to_file(ini, path, &err));
+    TEST_ASSERT_FALSE(seekey_config_reload(&c, &err));
+    g_clear_error(&err);
     g_free(path);
 }
 
@@ -893,8 +1009,12 @@ static const char *MATUGEN_SAMPLE =
     "{\n"
     "  \"colors\": {\n"
     "    \"primary\": \"#ff00aa\",\n"
+    "    \"primary_container\": \"#ddccff\",\n"
+    "    \"on_primary_container\": \"#201030\",\n"
     "    \"on_surface\": \"#eeeeee\",\n"
     "    \"surface\": \"#1a1a1a\",\n"
+    "    \"surface_container_high\": \"#242535\",\n"
+    "    \"surface_container_lowest\": \"#fefefe\",\n"
     "    \"outline\": \"#999999\",\n"
     "    \"outline_variant\": \"#555555\"\n"
     "  }\n"
@@ -912,11 +1032,15 @@ static void test_runtime_resolves_cli_matugen_theme(void)
     char **argv = args;
     GError *err = NULL;
     TEST_ASSERT_TRUE(seekey_parse_args(&c, &argc, &argv, &err));
-    TEST_ASSERT_EQUAL_STRING("@matugen:on_surface", c.foreground);
+    TEST_ASSERT_EQUAL_STRING("@matugen:on_primary_container", c.foreground);
     TEST_ASSERT_TRUE(seekey_config_resolve_matugen(&c, &err));
     TEST_ASSERT_NULL(err);
-    TEST_ASSERT_EQUAL_STRING("#eeeeee", c.foreground);
-    TEST_ASSERT_EQUAL_STRING("alpha(#1a1a1a, 0.86)", c.background);
+    TEST_ASSERT_EQUAL_STRING("#201030", c.foreground);
+    TEST_ASSERT_EQUAL_STRING("alpha(#ddccff, 0.94)", c.background);
+    GdkRGBA wash;
+    gdk_rgba_parse(&wash, "#242535");
+    TEST_ASSERT_TRUE(c.glass_dark);
+    TEST_ASSERT_TRUE(gdk_rgba_equal(&wash, &c.glass_wash));
 
     g_free(mpath);
 }
@@ -933,6 +1057,35 @@ static void test_matugen_load_roundtrip(void)
     TEST_ASSERT_EQUAL_STRING("#ff00aa", g_hash_table_lookup(t, "primary"));
     g_hash_table_destroy(t);
     g_free(path);
+}
+
+static void test_matugen_reads_selected_scheme_without_losing_overrides(void)
+{
+    static const struct { const char *json, *ink; } formats[] = {
+        {"{\"mode\":\"dark\",\"colors\":{\"on_surface\":{\"default\":{\"color\":\"#abcdef\"},"
+         "\"light\":{\"color\":\"#123456\"}}}}", "#abcdef"},
+        {"{\"mode\":\"light\",\"colors\":{\"on_surface\":{\"light\":\"#123456\","
+         "\"dark\":\"#abcdef\"}}}", "#123456"},
+        {"{\"is_dark_mode\":false,\"colors\":{\"on_surface\":{\"default\":null,"
+         "\"light\":{\"color\":\"#135ace\"},\"dark\":{\"color\":\"#ffffff\"}}}}", "#135ace"},
+        {"{\"colors\":{\"dark\":{\"on_surface\":\"#789abc\"}}}", "#789abc"}
+    };
+    SeekeyConfig c;
+    seekey_config_set_defaults(&c);
+    g_strlcpy(c.foreground, "@matugen:on_surface", sizeof(c.foreground));
+    g_strlcpy(c.background, "#101010", sizeof(c.background));
+    g_autofree char *path = test_write_file("selected.json", formats[0].json);
+    for (guint i = 0; i < G_N_ELEMENTS(formats); i++) {
+        TEST_ASSERT_TRUE(g_file_set_contents(path, formats[i].json, -1, NULL));
+        TEST_ASSERT_TRUE(seekey_config_refresh_palette(&c, path, NULL));
+        TEST_ASSERT_EQUAL_STRING(formats[i].ink, c.foreground);
+        TEST_ASSERT_EQUAL_STRING("#101010", c.background);
+    }
+    TEST_ASSERT_TRUE(g_file_set_contents(path, "{\"colors\":{\"on_surface\":{}}}", -1, NULL));
+    g_autoptr(GError) error = NULL;
+    TEST_ASSERT_FALSE(seekey_config_refresh_palette(&c, path, &error));
+    TEST_ASSERT_TRUE(g_error_matches(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA));
+    TEST_ASSERT_EQUAL_STRING("#789abc", c.foreground);
 }
 
 static void test_matugen_load_missing_file(void)
@@ -1115,9 +1268,9 @@ static void test_matugen_theme_resolves_and_survives_save(void)
     GError *err = NULL;
     TEST_ASSERT_TRUE(seekey_config_load(&c, &err));
     TEST_ASSERT_NULL(err);
-    TEST_ASSERT_EQUAL_STRING("#eeeeee", c.foreground);
-    TEST_ASSERT_EQUAL_STRING("alpha(#1a1a1a, 0.86)", c.background);
-    TEST_ASSERT_EQUAL_STRING("alpha(#999999, 0.45)", c.border_color);
+    TEST_ASSERT_EQUAL_STRING("#201030", c.foreground);
+    TEST_ASSERT_EQUAL_STRING("alpha(#ddccff, 0.94)", c.background);
+    TEST_ASSERT_EQUAL_STRING("alpha(#999999, 0.72)", c.border_color);
 
     TEST_ASSERT_TRUE(seekey_config_save(&c, &err));
     TEST_ASSERT_NULL(err);
@@ -1212,8 +1365,8 @@ static void test_sparse_matugen_theme_survives_palette_update(void)
     TEST_ASSERT_TRUE(seekey_config_load(&c, &err));
 
     char *updated = g_strdup(MATUGEN_SAMPLE);
-    char *old_foreground = strstr(updated, "#eeeeee");
-    char *old_background = strstr(updated, "#1a1a1a");
+    char *old_foreground = strstr(updated, "#201030");
+    char *old_background = strstr(updated, "#ddccff");
     TEST_ASSERT_NOT_NULL(old_foreground);
     TEST_ASSERT_NOT_NULL(old_background);
     memcpy(old_foreground, "#343434", strlen("#343434"));
@@ -1237,7 +1390,7 @@ static void test_sparse_matugen_theme_survives_palette_update(void)
     g_strlcpy(reloaded.matugen_path, mpath, sizeof(reloaded.matugen_path));
     TEST_ASSERT_TRUE(seekey_config_load(&reloaded, &err));
     TEST_ASSERT_EQUAL_STRING("#343434", reloaded.foreground);
-    TEST_ASSERT_EQUAL_STRING("alpha(#565656, 0.86)", reloaded.background);
+    TEST_ASSERT_EQUAL_STRING("alpha(#565656, 0.94)", reloaded.background);
     TEST_ASSERT_NULL(err);
     g_free(mpath);
     g_free(path);
@@ -1368,7 +1521,7 @@ static void test_switching_theme_drops_old_matugen_reference(void)
     TEST_ASSERT_TRUE(g_key_file_load_from_file(key_file, path, 0, &err));
     char *foreground =
         g_key_file_get_string(key_file, "style", "foreground", &err);
-    TEST_ASSERT_EQUAL_STRING("#eceff4", foreground);
+    TEST_ASSERT_EQUAL_STRING(seekey_config_theme_lookup("nord")->foreground, foreground);
     TEST_ASSERT_FALSE(g_str_has_prefix(foreground, "@matugen:"));
     TEST_ASSERT_NULL(err);
     g_free(foreground);
@@ -1439,6 +1592,97 @@ static void test_explicit_missing_matugen_without_config_fails(void)
     g_clear_error(&err);
 }
 
+static GString *printed_ini;
+
+static void capture_ini(const char *text)
+{
+    g_string_append(printed_ini, text);
+}
+
+static void test_style_switches_keep_custom_colors_and_dynamic_sources(void)
+{
+    char *palette = test_write_file("material-colors.json", MATUGEN_SAMPLE);
+    char *path = test_write_file("material.ini",
+        "[general]\ntheme=dracula\n[style]\n"
+        "background=@matugen:primary\nborder-color=#123456\n");
+    SeekeyConfig c;
+    seekey_config_set_defaults(&c);
+    g_strlcpy(c.config_path, path, sizeof(c.config_path));
+    g_strlcpy(c.matugen_path, palette, sizeof(c.matugen_path));
+    GError *err = NULL;
+    TEST_ASSERT_TRUE(seekey_config_load(&c, &err));
+    char *options[] = {"seekey", "--no-liquid-glass", "--swap-accent-edge"};
+    char **argv = options;
+    int argc = G_N_ELEMENTS(options);
+    TEST_ASSERT_TRUE(seekey_parse_args(&c, &argc, &argv, &err));
+    TEST_ASSERT_TRUE(seekey_config_save(&c, &err));
+    TEST_ASSERT_TRUE(seekey_config_reload(&c, &err));
+    TEST_ASSERT_FALSE(c.liquid_glass);
+    TEST_ASSERT_TRUE(c.swap_accent_edge);
+    TEST_ASSERT_EQUAL_STRING("#ff00aa", c.background);
+    TEST_ASSERT_EQUAL_STRING("#123456", c.border_color);
+
+    GKeyFile *saved = g_key_file_new();
+    TEST_ASSERT_TRUE(g_key_file_load_from_file(saved, path, G_KEY_FILE_NONE, &err));
+    char *source = g_key_file_get_string(saved, "style", "background", &err);
+    TEST_ASSERT_EQUAL_STRING("@matugen:primary", source);
+    g_free(source);
+    g_key_file_unref(saved);
+
+    printed_ini = g_string_new(NULL);
+    GPrintFunc prior = g_set_print_handler(capture_ini);
+    gboolean printed = seekey_config_print(&c, &err);
+    g_set_print_handler(prior);
+    TEST_ASSERT_TRUE(printed);
+    TEST_ASSERT_NOT_NULL(strstr(printed_ini->str, "\nliquid-glass=false\n"));
+    TEST_ASSERT_NOT_NULL(strstr(printed_ini->str, "\nswap-accent-edge=true\n"));
+    TEST_ASSERT_NOT_NULL(strstr(printed_ini->str, "\nbackground=#ff00aa\n"));
+    TEST_ASSERT_NOT_NULL(strstr(printed_ini->str, "\nborder-color=#123456\n"));
+    g_string_free(printed_ini, TRUE);
+    printed_ini = NULL;
+
+    char *restore[] = {"seekey", "--liquid-glass", "--no-swap-accent-edge"};
+    argc = G_N_ELEMENTS(restore);
+    argv = restore;
+    TEST_ASSERT_TRUE(seekey_parse_args(&c, &argc, &argv, &err));
+    TEST_ASSERT_TRUE(c.liquid_glass);
+    TEST_ASSERT_FALSE(c.swap_accent_edge);
+    TEST_ASSERT_NULL(err);
+    g_free(palette);
+    g_free(path);
+}
+
+static void test_incomplete_matugen_accent_uses_a_contrasting_pair(void)
+{
+    char *palette = test_write_file("incomplete-colors.json",
+        "{\"colors\":{\"primary_container\":\"#ffffff\",\"on_primary_container\":\"invalid\","
+        "\"on_surface\":\"#eeeeee\",\"surface\":\"#101010\"}}");
+    char *path = test_write_file("incomplete.ini", "[general]\ntheme=matugen\n");
+    SeekeyConfig c;
+    seekey_config_set_defaults(&c);
+    g_strlcpy(c.config_path, path, sizeof(c.config_path));
+    g_strlcpy(c.matugen_path, palette, sizeof(c.matugen_path));
+    GError *err = NULL;
+    TEST_ASSERT_TRUE(seekey_config_load(&c, &err));
+    TEST_ASSERT_EQUAL_STRING("#eeeeee", c.foreground);
+    TEST_ASSERT_EQUAL_STRING("alpha(#101010, 0.94)", c.background);
+    TEST_ASSERT_EQUAL_STRING("alpha(#101010, 0.86)", c.placeholder_background);
+    TEST_ASSERT_TRUE(seekey_config_save(&c, &err));
+    TEST_ASSERT_TRUE(g_file_set_contents(palette,
+        "{\"colors\":{\"primary_container\":\"#ffffff\"}}", -1, &err));
+    TEST_ASSERT_TRUE(seekey_config_reload(&c, &err));
+    const SeekeyThemePreset *neutral = seekey_config_theme_lookup("default");
+    TEST_ASSERT_EQUAL_STRING(neutral->foreground, c.foreground);
+    TEST_ASSERT_EQUAL_STRING(neutral->background, c.background);
+    TEST_ASSERT_TRUE(g_file_set_contents(palette, MATUGEN_SAMPLE, -1, &err));
+    TEST_ASSERT_TRUE(seekey_config_reload(&c, &err));
+    TEST_ASSERT_EQUAL_STRING("#201030", c.foreground);
+    TEST_ASSERT_EQUAL_STRING("alpha(#ddccff, 0.94)", c.background);
+    TEST_ASSERT_NULL(err);
+    g_free(path);
+    g_free(palette);
+}
+
 static void test_cli_version_is_handled_before_config(void)
 {
     char *argv[] = {"seekey", "--version"};
@@ -1468,6 +1712,9 @@ int run_config_tests(void)
 {
     UnityBegin("test_config.c");
     RUN_TEST(test_set_defaults_all_fields);
+    RUN_TEST(test_style_switches_keep_custom_colors_and_dynamic_sources);
+    RUN_TEST(test_incomplete_matugen_accent_uses_a_contrasting_pair);
+    RUN_TEST(test_matugen_reads_selected_scheme_without_losing_overrides);
     RUN_TEST(test_resolve_path_cli_wins);
     RUN_TEST(test_resolve_path_rejects_invalid_cli_paths);
     RUN_TEST(test_resolve_path_project_ini);
@@ -1480,6 +1727,7 @@ int run_config_tests(void)
     RUN_TEST(test_parse_args_mouse_flags);
     RUN_TEST(test_parse_args_gui_modes);
     RUN_TEST(test_parse_args_typing_display);
+    RUN_TEST(test_parse_args_bongo_options);
     RUN_TEST(test_parse_args_rejects_option_as_path);
     RUN_TEST(test_parse_args_last_path_wins);
     RUN_TEST(test_extract_matugen_path_before_load);
@@ -1490,6 +1738,7 @@ int run_config_tests(void)
     RUN_TEST(test_load_invalid_uint_range_fails);
     RUN_TEST(test_load_invalid_choice_fails);
     RUN_TEST(test_load_invalid_typing_display_fails);
+    RUN_TEST(test_load_invalid_bongo_options_fails);
     RUN_TEST(test_load_invalid_boolean_fails);
     RUN_TEST(test_load_unknown_theme_fails);
     RUN_TEST(test_load_too_long_string_fails);

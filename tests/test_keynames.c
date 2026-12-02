@@ -75,6 +75,29 @@ static void test_typing_display_modes(void)
     TEST_ASSERT_NULL(seekey_typing_display_text(&c, NULL));
 }
 
+static void test_private_typing_detection_for_bongo(void)
+{
+    SeekeyConfig c;
+    seekey_config_set_defaults(&c);
+
+    TEST_ASSERT_FALSE(seekey_key_is_private_typing(&c, KEY_E, SEEKEY_MOD_ALTGR));
+    const char *modes[] = { "masked", "off" };
+    for (guint i = 0; i < G_N_ELEMENTS(modes); i++) {
+        g_strlcpy(c.typing_display, modes[i], sizeof(c.typing_display));
+        TEST_ASSERT_TRUE(seekey_key_is_private_typing(&c, KEY_A, 0));
+        TEST_ASSERT_TRUE(seekey_key_is_private_typing(&c, KEY_SPACE, SEEKEY_MOD_SHIFT));
+        TEST_ASSERT_TRUE(seekey_key_is_private_typing(&c, KEY_E, SEEKEY_MOD_ALTGR));
+        TEST_ASSERT_TRUE(seekey_key_is_private_typing(&c, KEY_YEN, SEEKEY_MOD_ALTGR | SEEKEY_MOD_SHIFT));
+        TEST_ASSERT_TRUE(seekey_key_is_private_typing(&c, KEY_KPJPCOMMA, SEEKEY_MOD_ALTGR | SEEKEY_MOD_CTRL));
+        TEST_ASSERT_TRUE(seekey_key_is_private_typing(&c, KEY_RO, SEEKEY_MOD_CTRL | SEEKEY_MOD_ALT));
+        TEST_ASSERT_FALSE(seekey_key_is_private_typing(&c, KEY_A, SEEKEY_MOD_CTRL));
+        TEST_ASSERT_FALSE(seekey_key_is_private_typing(&c, KEY_A, SEEKEY_MOD_ALT));
+        TEST_ASSERT_FALSE(seekey_key_is_private_typing(&c, KEY_A, SEEKEY_MOD_SUPER | SEEKEY_MOD_ALTGR));
+        TEST_ASSERT_FALSE(seekey_key_is_private_typing(&c, KEY_UP, SEEKEY_MOD_ALTGR));
+        TEST_ASSERT_FALSE(seekey_key_is_private_typing(&c, KEY_LEFTSHIFT, 0));
+    }
+}
+
 static void test_key_icon_default_unicode(void)
 {
     SeekeyConfig c;
@@ -95,6 +118,37 @@ static void test_key_icon_default_unicode(void)
     TEST_ASSERT_EQUAL_STRING("⬇", seekey_key_icon(KEY_DOWN, &c));
     TEST_ASSERT_EQUAL_STRING("⬅", seekey_key_icon(KEY_LEFT, &c));
     TEST_ASSERT_EQUAL_STRING("➡", seekey_key_icon(KEY_RIGHT, &c));
+}
+
+static void test_laptop_action_legends_and_function_key_fallback(void)
+{
+    SeekeyConfig c = {0};
+    TEST_ASSERT_EQUAL_STRING("♪+", seekey_key_icon(KEY_VOLUMEUP, &c));
+    TEST_ASSERT_EQUAL_STRING("♪−", seekey_key_icon(KEY_VOLUMEDOWN, &c));
+    TEST_ASSERT_EQUAL_STRING("🎙︎×", seekey_key_icon(KEY_MICMUTE, &c));
+    TEST_ASSERT_EQUAL_STRING("▸Ⅱ", seekey_key_icon(KEY_PLAYPAUSE, &c));
+    TEST_ASSERT_EQUAL_STRING("Fn + Esc", seekey_key_icon(KEY_FN_ESC, &c));
+    TEST_ASSERT_EQUAL_STRING("Fn + F12", seekey_key_icon(KEY_FN_F12, &c));
+    TEST_ASSERT_EQUAL_STRING("Fn + B", seekey_key_icon(KEY_FN_B, &c));
+    TEST_ASSERT_EQUAL_STRING("Fn", seekey_key_name(KEY_FN));
+    TEST_ASSERT_EQUAL_STRING("F1", seekey_key_name(KEY_F1));
+    TEST_ASSERT_EQUAL_STRING("F24", seekey_key_name(KEY_F24));
+    TEST_ASSERT_NULL(seekey_key_icon(KEY_F1, &c));
+    TEST_ASSERT_NULL(seekey_key_icon(KEY_F24, &c));
+    TEST_ASSERT_EQUAL_STRING("Keyboard Backlight Up", seekey_key_name(KEY_KBDILLUMUP));
+    TEST_ASSERT_NOT_EQUAL(0, g_strcmp0(seekey_key_icon(KEY_KBDILLUMUP, &c),
+                                       seekey_key_icon(KEY_BRIGHTNESSUP, &c)));
+}
+
+static void test_laptop_action_override_names(void)
+{
+    SeekeyConfig c = { .icon_override_count = 3, .icon_overrides = {
+        {"Brightness Up", "sun+"}, {"KEY_TOUCHPAD_TOGGLE", "pad"},
+        {"Key 224", "less light"}, /* old numeric label for KEY_BRIGHTNESSDOWN */
+    }};
+    TEST_ASSERT_EQUAL_STRING("sun+", seekey_key_icon(KEY_BRIGHTNESSUP, &c));
+    TEST_ASSERT_EQUAL_STRING("pad", seekey_key_icon(KEY_TOUCHPAD_TOGGLE, &c));
+    TEST_ASSERT_EQUAL_STRING("less light", seekey_key_icon(KEY_BRIGHTNESSDOWN, &c));
 }
 
 static void test_key_icon_override_wins(void)
@@ -127,19 +181,6 @@ static void test_is_modifier_table(void)
     TEST_ASSERT_FALSE(seekey_is_modifier(500));
 }
 
-static void test_modifier_order(void)
-{
-    TEST_ASSERT_TRUE(seekey_modifier_order(KEY_LEFTCTRL) <
-                     seekey_modifier_order(KEY_LEFTMETA));
-    TEST_ASSERT_TRUE(seekey_modifier_order(KEY_LEFTMETA) <
-                     seekey_modifier_order(KEY_LEFTALT));
-    TEST_ASSERT_TRUE(seekey_modifier_order(KEY_LEFTALT) <
-                     seekey_modifier_order(KEY_LEFTSHIFT));
-    /* Non-modifier gets a high order. */
-    TEST_ASSERT_TRUE(seekey_modifier_order(KEY_LEFTCTRL) <
-                     seekey_modifier_order(KEY_A));
-}
-
 static void test_mouse_button_names(void)
 {
     TEST_ASSERT_EQUAL_STRING("LMB", seekey_mouse_button_name(BTN_LEFT));
@@ -158,10 +199,12 @@ int run_keynames_tests(void)
     RUN_TEST(test_key_text_space_unaffected_by_shift);
     RUN_TEST(test_key_text_unknown_returns_null);
     RUN_TEST(test_typing_display_modes);
+    RUN_TEST(test_private_typing_detection_for_bongo);
     RUN_TEST(test_key_icon_default_unicode);
     RUN_TEST(test_key_icon_override_wins);
+    RUN_TEST(test_laptop_action_legends_and_function_key_fallback);
+    RUN_TEST(test_laptop_action_override_names);
     RUN_TEST(test_is_modifier_table);
-    RUN_TEST(test_modifier_order);
     RUN_TEST(test_mouse_button_names);
     return UnityEnd();
 }

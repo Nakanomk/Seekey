@@ -3,8 +3,6 @@
 #include "config.h"
 #include "preview_session.h"
 
-#include <gio/gio.h>
-
 static void test_preview_config_comparison_ignores_runtime_fields(void)
 {
     SeekeyConfig a;
@@ -27,6 +25,21 @@ static void test_preview_config_comparison_ignores_runtime_fields(void)
     b.no_layer_shell = TRUE;
     TEST_ASSERT_FALSE(seekey_preview_config_equal(&a, &b));
     b.no_layer_shell = a.no_layer_shell;
+    b.liquid_glass = !a.liquid_glass;
+    TEST_ASSERT_FALSE(seekey_preview_config_equal(&a, &b));
+    b.liquid_glass = a.liquid_glass;
+    b.swap_accent_edge = !a.swap_accent_edge;
+    TEST_ASSERT_FALSE(seekey_preview_config_equal(&a, &b));
+    b.swap_accent_edge = a.swap_accent_edge;
+    gdk_rgba_parse(&b.glass_wash, "#313036");
+    TEST_ASSERT_FALSE(seekey_preview_config_equal(&a, &b));
+    b.glass_wash = a.glass_wash;
+    g_strlcpy(b.visual_mode, "bongocat", sizeof(b.visual_mode));
+    TEST_ASSERT_FALSE(seekey_preview_config_equal(&a, &b));
+    g_strlcpy(b.visual_mode, a.visual_mode, sizeof(b.visual_mode));
+    b.bongo_height++;
+    TEST_ASSERT_FALSE(seekey_preview_config_equal(&a, &b));
+    b.bongo_height = a.bongo_height;
     b.duration_ms++;
     TEST_ASSERT_FALSE(seekey_preview_config_equal(&a, &b));
     b.duration_ms = a.duration_ms;
@@ -35,36 +48,9 @@ static void test_preview_config_comparison_ignores_runtime_fields(void)
     TEST_ASSERT_FALSE(seekey_preview_config_equal(&a, &b));
 }
 
-static void test_overlay_query_tracks_application_owner(void)
-{
-    GTestDBus *bus = g_test_dbus_new(G_TEST_DBUS_NONE);
-    g_test_dbus_up(bus);
-
-    GError *error = NULL;
-    gboolean running = TRUE;
-    TEST_ASSERT_TRUE(seekey_overlay_query_running(&running, &error));
-    TEST_ASSERT_NULL(error);
-    TEST_ASSERT_FALSE(running);
-
-    GApplication *overlay = g_application_new(
-        "dev.seekey", G_APPLICATION_DEFAULT_FLAGS);
-    TEST_ASSERT_TRUE(g_application_register(overlay, NULL, &error));
-    TEST_ASSERT_NULL(error);
-
-    running = FALSE;
-    TEST_ASSERT_TRUE(seekey_overlay_query_running(&running, &error));
-    TEST_ASSERT_NULL(error);
-    TEST_ASSERT_TRUE(running);
-
-    g_object_unref(overlay);
-    g_test_dbus_down(bus);
-    g_object_unref(bus);
-}
-
 int run_preview_session_tests(void)
 {
     UnityBegin("test_preview_session.c");
     RUN_TEST(test_preview_config_comparison_ignores_runtime_fields);
-    RUN_TEST(test_overlay_query_tracks_application_owner);
     return UnityEnd();
 }

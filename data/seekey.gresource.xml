@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gresources>
+  <gresource prefix="/dev/seekey/bongocat">
+    <file alias="base.png">bongocat/base.png</file>
+    <file alias="highlights.png">bongocat/highlights.png</file>
+    <file alias="left-up.png">bongocat/left-up.png</file>
+    <file alias="right-up.png">bongocat/right-up.png</file>
+    <file alias="left-down.png">bongocat/left-down.png</file>
+    <file alias="right-down.png">bongocat/right-down.png</file>
+    <file alias="LICENSE-MIT">bongocat/LICENSE-MIT</file>
+  </gresource>
+</gresources>

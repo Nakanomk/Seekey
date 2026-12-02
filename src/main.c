@@ -1,7 +1,11 @@
 #include "seekey.h"
+#include "bongo.h"
 #include "config.h"
 #include "gui.h"
+#include "glass.h"
+#include "privacy_settings.h"
 #include "runtime_lock.h"
+#include "session_guard.h"
 #include "style.h"
 #include "tui.h"
 #include "window_state.h"
@@ -12,44 +16,51 @@
 #include <stdlib.h>
 #include <string.h>
 
+typedef struct Bubble Bubble;
+
 typedef struct {
     GtkApplication *app;
     GtkWidget *window;
     GtkWidget *box;
     GtkWidget *placeholder;
-    GtkWidget *typing_label;
+    Bubble *typing;
     GString *typing_text;
-    guint typing_remove_timeout_id;
+    guint typing_flush_source_id;
     guint typing_idle_timeout_id;
-    GtkWidget *last_bubble;
-    guint last_bubble_id;
+    gint64 typing_idle_deadline_us;
+    GtkWidget *bongo_area;
+    SeekeyBongoState bongo;
+    SeekeyBongoArt bongo_art;
+    guint bongo_preview_timeout_id;
+    guint bongo_preview_step;
+    Bubble *last_bubble;
     guint last_bubble_count;
-    guint last_bubble_timeout_id;
-    gboolean last_bubble_fading;
+    gboolean last_is_mouse;
     char last_combo[256];
     guint last_key_code;
     guint64 last_modifier_mask;
     SeekeyInput *input;
+    SeekeySessionGuard *session;
+    GSimpleAction *privacy_action;
+    GFileMonitor *privacy_monitor;
+    GFileMonitor *palette_monitor;
+    GtkCssProvider *style;
     SeekeyRuntimeLock *runtime_lock;
     SeekeyRuntimeLock *preview_lock;
     SeekeyConfig config;
-    guint next_id;
+    guint visible_bubbles;
     gboolean has_seen_input;
     int exit_status;
 } AppState;
 
-typedef struct {
+/* Owned by the widget. Neither the GTK source nor this record owns a widget. */
+struct Bubble {
     AppState *state;
     GtkWidget *widget;
-    guint id;
-    gboolean fade_phase;
-} Bubble;
-
-typedef struct {
-    AppState *state;
-    GtkWidget *widget;
-    gboolean fade_phase;
-} TypingTimeout;
+    gint64 deadline_us;
+    guint timeout_id;
+    gboolean fading;
+};
 
 static char *resolve_locale_dir(void)
 {
@@ -75,31 +86,22 @@ static char *resolve_locale_dir(void)
     return g_strdup(LOCALEDIR);
 }
 
-static void cancel_active_typing_remove_timeout(AppState *state);
-static void cancel_active_typing_idle_timeout(AppState *state);
-static gboolean remove_bubble(gpointer data);
-static gboolean remove_typing_bubble(gpointer data);
-static void bubble_free(gpointer data);
-static void typing_timeout_free(gpointer data);
+static gboolean expire_bubble(gpointer data);
+static gboolean finish_idle_typing(gpointer data);
+static const char bubble_data_key[] = "seekey-bubble-lifetime";
 
-static void detach_last_bubble(AppState *state)
+static guint time_left_ms(gint64 deadline_us)
 {
-    state->last_bubble = NULL;
-    state->last_bubble_id = 0;
-    state->last_bubble_count = 0;
-    state->last_bubble_timeout_id = 0;
-    state->last_bubble_fading = FALSE;
-    state->last_combo[0] = '\0';
-    state->last_key_code = 0;
-    state->last_modifier_mask = 0;
+    gint64 left = deadline_us - g_get_monotonic_time();
+    return left > 0 ? (guint)((left + 999) / 1000) : 0;
 }
 
-static void cancel_last_bubble_timeout(AppState *state)
+static void refresh_bubble(Bubble *bubble, gint64 now)
 {
-    if (state->last_bubble_timeout_id != 0) {
-        g_source_remove(state->last_bubble_timeout_id);
-        state->last_bubble_timeout_id = 0;
-    }
+    guint ms = bubble->state->config.duration_ms;
+    bubble->deadline_us = now + (gint64)ms * 1000;
+    if (!bubble->timeout_id)
+        bubble->timeout_id = g_timeout_add(ms, expire_bubble, bubble);
 }
 
 static gboolean should_fade(const SeekeyConfig *config)
@@ -107,189 +109,118 @@ static gboolean should_fade(const SeekeyConfig *config)
     return g_strcmp0(config->disappear, "fade") == 0 && config->fade_ms > 0;
 }
 
-static gboolean remove_bubble(gpointer data)
+static void discard_typing_group(AppState *state)
 {
-    Bubble *bubble = data;
-    if (should_fade(&bubble->state->config) && !bubble->fade_phase) {
-        Bubble *next = g_new0(Bubble, 1);
-        next->state = bubble->state;
-        next->widget = g_object_ref(bubble->widget);
-        next->id = bubble->id;
-        next->fade_phase = TRUE;
-        gtk_widget_add_css_class(bubble->widget, "fading");
-        if (bubble->state->last_bubble == bubble->widget &&
-            bubble->state->last_bubble_id == bubble->id) {
-            bubble->state->last_bubble_timeout_id = 0;
-            bubble->state->last_bubble_fading = TRUE;
-        }
-        g_timeout_add_full(G_PRIORITY_DEFAULT,
-                           bubble->state->config.fade_ms,
-                           remove_bubble,
-                           next,
-                           bubble_free);
-        return G_SOURCE_REMOVE;
+    g_clear_handle_id(&state->typing_flush_source_id, g_source_remove);
+    g_clear_handle_id(&state->typing_idle_timeout_id, g_source_remove);
+    if (state->typing_text) {
+        g_string_free(state->typing_text, TRUE);
+        state->typing_text = NULL;
     }
-
-    GtkWidget *parent = gtk_widget_get_parent(bubble->widget);
-    if (parent != NULL) {
-        gtk_box_remove(GTK_BOX(parent), bubble->widget);
-    }
-    if (bubble->state->last_bubble == bubble->widget &&
-        bubble->state->last_bubble_id == bubble->id) {
-        detach_last_bubble(bubble->state);
-    }
-    return G_SOURCE_REMOVE;
+    state->typing = NULL;
 }
 
 static void bubble_free(gpointer data)
 {
     Bubble *bubble = data;
-    g_clear_object(&bubble->widget);
+    AppState *state = bubble->state;
+    g_clear_handle_id(&bubble->timeout_id, g_source_remove);
+    if (state->last_bubble == bubble) state->last_bubble = NULL;
+    if (state->typing == bubble) discard_typing_group(state);
+    state->visible_bubbles--;
     g_free(bubble);
 }
 
-static void clear_typing_group(AppState *state)
+static void on_bubble_parent_changed(GtkWidget *widget, GParamSpec *pspec, gpointer data)
 {
-    if (state->typing_text != NULL) {
-        g_string_free(state->typing_text, TRUE);
-        state->typing_text = NULL;
-    }
-    state->typing_label = NULL;
+    if (!gtk_widget_get_parent(widget))
+        g_object_set_data(G_OBJECT(widget), bubble_data_key, NULL);
 }
 
-static gboolean remove_typing_bubble(gpointer data)
+static void remove_bubble_widget(GtkWidget *widget)
 {
-    TypingTimeout *timeout = data;
-    AppState *state = timeout->state;
+    GtkWidget *parent = gtk_widget_get_parent(widget);
+    g_object_set_data(G_OBJECT(widget), bubble_data_key, NULL);
+    if (parent) gtk_box_remove(GTK_BOX(parent), widget);
+}
 
-    if (should_fade(&state->config) && !timeout->fade_phase) {
-        TypingTimeout *next = g_new0(TypingTimeout, 1);
-        next->state = state;
-        next->widget = g_object_ref(timeout->widget);
-        next->fade_phase = TRUE;
-        gtk_widget_add_css_class(timeout->widget, "fading");
-        if (state->typing_label == timeout->widget) {
-            cancel_active_typing_idle_timeout(state);
-            clear_typing_group(state);
-            state->typing_remove_timeout_id = 0;
-        }
-        g_timeout_add_full(G_PRIORITY_DEFAULT,
-                           state->config.fade_ms,
-                           remove_typing_bubble,
-                           next,
-                           typing_timeout_free);
-        return G_SOURCE_REMOVE;
+static Bubble *append_bubble(AppState *state, GtkWidget *widget)
+{
+    /* Config is immutable; one append can exceed max-items by at most one. */
+    if (state->visible_bubbles == state->config.max_items)
+        remove_bubble_widget(gtk_widget_get_first_child(state->box));
+    gtk_box_append(GTK_BOX(state->box), widget);
+    Bubble *bubble = g_new0(Bubble, 1);
+    bubble->widget = widget;
+    bubble->state = state;
+    state->visible_bubbles++;
+    g_object_set_data_full(G_OBJECT(widget), bubble_data_key, bubble, bubble_free);
+    g_signal_connect(widget, "notify::parent", G_CALLBACK(on_bubble_parent_changed), NULL);
+    return bubble;
+}
+
+static void commit_typing(AppState *state, gboolean keep_group)
+{
+    /* A masked group already contains its one constant label. */
+    if (state->typing_text)
+        gtk_label_set_text(GTK_LABEL(state->typing->widget), state->typing_text->str);
+    gint64 now = g_get_monotonic_time();
+    refresh_bubble(state->typing, now);
+    if (keep_group) {
+        guint ms = state->config.typing_idle_ms;
+        state->typing_idle_deadline_us = now + (gint64)ms * 1000;
+        if (!state->typing_idle_timeout_id)
+            state->typing_idle_timeout_id = g_timeout_add(ms, finish_idle_typing, state);
     }
+}
 
-    if (timeout->widget != NULL) {
-        GtkWidget *parent = gtk_widget_get_parent(timeout->widget);
-        if (parent != NULL) {
-            gtk_box_remove(GTK_BOX(parent), timeout->widget);
-        }
-    }
-
-    if (state->typing_label == timeout->widget) {
-        cancel_active_typing_idle_timeout(state);
-        clear_typing_group(state);
-        state->typing_remove_timeout_id = 0;
-    }
-
+static gboolean flush_typing(gpointer data)
+{
+    AppState *state = data;
+    state->typing_flush_source_id = 0;
+    commit_typing(state, TRUE);
     return G_SOURCE_REMOVE;
 }
 
-static gboolean finish_typing_group(gpointer data)
+static void flush_pending_typing(AppState *state, gboolean keep_group)
 {
-    TypingTimeout *timeout = data;
-    AppState *state = timeout->state;
-
-    if (state->typing_label == timeout->widget) {
-        clear_typing_group(state);
-        state->typing_remove_timeout_id = 0;
-        state->typing_idle_timeout_id = 0;
+    if (state->typing_flush_source_id) {
+        g_clear_handle_id(&state->typing_flush_source_id, g_source_remove);
+        commit_typing(state, keep_group);
     }
+}
 
+static gboolean finish_idle_typing(gpointer data)
+{
+    AppState *state = data;
+    /* A deadline can become ready in the same iteration as the pending flush. */
+    flush_pending_typing(state, TRUE);
+    guint ms = time_left_ms(state->typing_idle_deadline_us);
+    state->typing_idle_timeout_id = ms ? g_timeout_add(ms, finish_idle_typing, state) : 0;
+    if (!ms) discard_typing_group(state);
     return G_SOURCE_REMOVE;
 }
 
-static void typing_timeout_free(gpointer data)
+static gboolean expire_bubble(gpointer data)
 {
-    TypingTimeout *timeout = data;
-    g_clear_object(&timeout->widget);
-    g_free(timeout);
-}
-
-static void cancel_active_typing_remove_timeout(AppState *state)
-{
-    if (state->typing_remove_timeout_id != 0) {
-        g_source_remove(state->typing_remove_timeout_id);
-        state->typing_remove_timeout_id = 0;
+    Bubble *bubble = data;
+    AppState *state = bubble->state;
+    if (bubble == state->typing) flush_pending_typing(state, TRUE);
+    bubble->timeout_id = 0;
+    guint ms = time_left_ms(bubble->deadline_us);
+    if (ms) {
+        bubble->timeout_id = g_timeout_add(ms, expire_bubble, bubble);
+    } else if (!bubble->fading && should_fade(&state->config)) {
+        bubble->fading = TRUE;
+        if (state->last_bubble == bubble) state->last_bubble = NULL;
+        if (state->typing == bubble) discard_typing_group(state);
+        gtk_widget_add_css_class(bubble->widget, "fading");
+        seekey_glass_fade(bubble->widget, state->config.fade_ms);
+        bubble->timeout_id = g_timeout_add(state->config.fade_ms, expire_bubble, bubble);
+    } else {
+        remove_bubble_widget(bubble->widget);
     }
-}
-
-static void cancel_active_typing_idle_timeout(AppState *state)
-{
-    if (state->typing_idle_timeout_id != 0) {
-        g_source_remove(state->typing_idle_timeout_id);
-        state->typing_idle_timeout_id = 0;
-    }
-}
-
-static void schedule_typing_timeouts(AppState *state)
-{
-    cancel_active_typing_remove_timeout(state);
-    cancel_active_typing_idle_timeout(state);
-
-    TypingTimeout *remove_timeout = g_new0(TypingTimeout, 1);
-    remove_timeout->state = state;
-    remove_timeout->widget = g_object_ref(state->typing_label);
-    state->typing_remove_timeout_id = g_timeout_add_full(G_PRIORITY_DEFAULT,
-                                                         state->config.duration_ms,
-                                                         remove_typing_bubble,
-                                                         remove_timeout,
-                                                         typing_timeout_free);
-
-    TypingTimeout *idle_timeout = g_new0(TypingTimeout, 1);
-    idle_timeout->state = state;
-    idle_timeout->widget = g_object_ref(state->typing_label);
-    state->typing_idle_timeout_id = g_timeout_add_full(G_PRIORITY_DEFAULT,
-                                                       state->config.typing_idle_ms,
-                                                       finish_typing_group,
-                                                       idle_timeout,
-                                                       typing_timeout_free);
-}
-
-static guint count_children(GtkWidget *box)
-{
-    guint count = 0;
-    for (GtkWidget *child = gtk_widget_get_first_child(box);
-         child != NULL;
-         child = gtk_widget_get_next_sibling(child)) {
-        count++;
-    }
-    return count;
-}
-
-static void trim_bubbles(AppState *state)
-{
-    while (count_children(state->box) > state->config.max_items) {
-        GtkWidget *child = gtk_widget_get_first_child(state->box);
-        if (child == NULL) {
-            break;
-        }
-        if (child == state->typing_label) {
-            cancel_active_typing_remove_timeout(state);
-            cancel_active_typing_idle_timeout(state);
-            clear_typing_group(state);
-        }
-        if (child == state->placeholder) {
-            state->placeholder = NULL;
-        }
-        if (child == state->last_bubble) {
-            cancel_last_bubble_timeout(state);
-            detach_last_bubble(state);
-        }
-        gtk_box_remove(GTK_BOX(state->box), child);
-    }
+    return G_SOURCE_REMOVE;
 }
 
 static void remove_placeholder(AppState *state)
@@ -298,11 +229,10 @@ static void remove_placeholder(AppState *state)
         return;
     }
 
-    GtkWidget *parent = gtk_widget_get_parent(state->placeholder);
-    if (parent != NULL) {
-        gtk_box_remove(GTK_BOX(parent), state->placeholder);
-    }
-    state->placeholder = NULL;
+    GtkWidget *placeholder = state->placeholder;
+    GtkWidget *parent = gtk_widget_get_parent(placeholder);
+    g_clear_weak_pointer(&state->placeholder);
+    if (parent) gtk_box_remove(GTK_BOX(parent), placeholder);
 }
 
 static void populate_preview_bubbles(AppState *state)
@@ -323,201 +253,217 @@ static void populate_preview_bubbles(AppState *state)
     for (guint i = 0; i < sample_count && i < state->config.max_items; i++) {
         GtkWidget *label = seekey_bubble_label_new(samples[i]);
         if (typing_samples[i]) gtk_widget_add_css_class(label, "typing-bubble");
-        gtk_box_append(GTK_BOX(state->box), label);
+        append_bubble(state, label);
     }
     if (state->config.show_mouse && sample_count < state->config.max_items)
-        gtk_box_append(GTK_BOX(state->box), seekey_mouse_bubble_new(&state->config, BTN_LEFT));
+        append_bubble(state, seekey_mouse_bubble_new(&state->config, BTN_LEFT));
 }
 
-static guint schedule_bubble_timeout(AppState *state, GtkWidget *widget, guint id)
+static gboolean is_bongo_mode(const AppState *state)
 {
-    Bubble *bubble = g_new0(Bubble, 1);
-    bubble->state = state;
-    bubble->widget = g_object_ref(widget);
-    bubble->id = id;
-    return g_timeout_add_full(G_PRIORITY_DEFAULT,
-                              state->config.duration_ms,
-                              remove_bubble,
-                              bubble,
-                              bubble_free);
+    return g_strcmp0(state->config.visual_mode, "bongocat") == 0;
 }
 
-static gboolean try_merge_last_bubble(AppState *state, const char *combo)
+static void draw_bongo_area(GtkDrawingArea *area, cairo_t *cr,
+                            int width, int height, gpointer user_data)
 {
-    if (state->last_bubble == NULL || state->last_bubble_count == 0 ||
-        state->last_bubble_fading ||
-        gtk_widget_get_parent(state->last_bubble) == NULL ||
-        g_strcmp0(state->last_combo, combo) != 0) {
-        return FALSE;
+    (void)area;
+    AppState *state = user_data;
+    seekey_bongo_draw(&state->bongo_art, cr, width, height,
+                      &state->bongo);
+}
+
+static void on_bongo_key_state(SeekeyKeyStateChange change, guint code,
+                                gpointer user_data)
+{
+    AppState *state = user_data;
+    if (state->window == NULL || state->bongo_area == NULL) return;
+    gboolean changed = change == SEEKEY_KEY_STATE_RESET
+        ? seekey_bongo_reset(&state->bongo)
+        : seekey_bongo_set_key(&state->bongo, code,
+                               change == SEEKEY_KEY_STATE_PRESS);
+    if (changed) gtk_widget_queue_draw(state->bongo_area);
+}
+
+static gboolean bongo_preview_tick(gpointer user_data)
+{
+    AppState *state = user_data;
+    if (state->window == NULL || state->bongo_area == NULL) {
+        state->bongo_preview_timeout_id = 0;
+        return G_SOURCE_REMOVE;
     }
 
-    state->last_bubble_count++;
-    char label[320];
-    g_snprintf(label, sizeof(label), "%s x%u", combo, state->last_bubble_count);
-    gtk_label_set_text(GTK_LABEL(state->last_bubble), label);
+    static const struct {
+        SeekeyKeyStateChange change;
+        guint code;
+    } events[] = {
+        {SEEKEY_KEY_STATE_PRESS, KEY_A},
+        {SEEKEY_KEY_STATE_PRESS, KEY_F},
+        {SEEKEY_KEY_STATE_PRESS, KEY_J},
+        {SEEKEY_KEY_STATE_RELEASE, KEY_F},
+        {SEEKEY_KEY_STATE_PRESS, KEY_UP},
+        {SEEKEY_KEY_STATE_RELEASE, KEY_A},
+        {SEEKEY_KEY_STATE_RELEASE, KEY_UP},
+        {SEEKEY_KEY_STATE_RESET, 0},
+    };
+    guint step = state->bongo_preview_step++ % G_N_ELEMENTS(events);
+    if (events[step].change == SEEKEY_KEY_STATE_RESET ||
+        !seekey_key_is_private_typing(&state->config, events[step].code, 0))
+        on_bongo_key_state(events[step].change, events[step].code, state);
+    return G_SOURCE_CONTINUE;
+}
 
-    cancel_last_bubble_timeout(state);
-    state->last_bubble_timeout_id =
-        schedule_bubble_timeout(state, state->last_bubble, state->last_bubble_id);
+static void create_bongo_view(AppState *state)
+{
+    GtkWidget *area = gtk_drawing_area_new();
+    state->bongo_area = area;
+    g_object_add_weak_pointer(G_OBJECT(area),
+                              (gpointer *)&state->bongo_area);
+    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(area),
+                                   draw_bongo_area, state, NULL);
+    int width = (int)(((guint64)state->config.bongo_height *
+                      state->bongo_art.width + state->bongo_art.height - 1) /
+                     state->bongo_art.height);
+    gtk_widget_set_size_request(area, width,
+                                (int)state->config.bongo_height);
+    gtk_box_append(GTK_BOX(state->box), area);
+
+    if (state->config.preview_child) {
+        state->bongo_preview_timeout_id =
+            g_timeout_add(600, bongo_preview_tick, state);
+    }
+}
+
+static gboolean try_merge_last_bubble(AppState *state, const KeyEventMessage *event)
+{
+    if (state->last_bubble == NULL ||
+        state->last_bubble->widget != gtk_widget_get_last_child(state->box) ||
+        state->last_is_mouse != event->is_mouse || state->last_key_code != event->code ||
+        (!event->is_mouse && (state->last_modifier_mask != event->modifier_mask ||
+                              strcmp(state->last_combo, event->combo) != 0)))
+        return FALSE;
+
+    state->last_bubble_count += MIN(G_MAXUINT - state->last_bubble_count,
+                                    event->occurrences);
+    if (event->is_mouse) {
+        seekey_mouse_bubble_set_count(state->last_bubble->widget, state->last_bubble_count);
+    } else {
+        char label[320];
+        g_snprintf(label, sizeof(label), "%s x%u", event->combo, state->last_bubble_count);
+        gtk_label_set_text(GTK_LABEL(state->last_bubble->widget), label);
+    }
+
+    refresh_bubble(state->last_bubble, g_get_monotonic_time());
     return TRUE;
 }
 
-static void remember_last_bubble(AppState *state, GtkWidget *widget,
-                                   const KeyEventMessage *event)
+static void remember_last_event(AppState *state, const KeyEventMessage *event)
 {
-    state->last_bubble = widget;
-    state->last_bubble_id = ++state->next_id;
-    state->last_bubble_count = 1;
-    state->last_bubble_fading = FALSE;
-    g_strlcpy(state->last_combo, event->combo, sizeof(state->last_combo));
+    state->last_bubble_count = event->occurrences;
+    state->last_is_mouse = event->is_mouse;
+    if (!event->is_mouse)
+        g_strlcpy(state->last_combo, event->combo, sizeof(state->last_combo));
     state->last_key_code = event->code;
     state->last_modifier_mask = event->modifier_mask;
-    state->last_bubble_timeout_id =
-        schedule_bubble_timeout(state, widget, state->last_bubble_id);
+    refresh_bubble(state->last_bubble, g_get_monotonic_time());
+}
+
+static void append_typing(AppState *state, const char *text)
+{
+    if (!state->typing) {
+        gboolean full = strcmp(state->config.typing_display, "full") == 0;
+        GtkWidget *widget = seekey_bubble_label_new(full ? "" : text);
+        if (state->config.typing_max_width) {
+            guint chars = state->config.typing_max_width * 10 / (state->config.key_font_px * 6);
+            gtk_label_set_ellipsize(GTK_LABEL(widget), PANGO_ELLIPSIZE_END);
+            gtk_label_set_max_width_chars(GTK_LABEL(widget), (int)MAX(1u, chars));
+        }
+        gtk_widget_add_css_class(widget, "typing-bubble");
+        state->typing = append_bubble(state, widget);
+        if (full) state->typing_text = g_string_new(NULL);
+    }
+    if (state->typing_text) g_string_append(state->typing_text, text);
+    if (!state->typing_flush_source_id)
+        state->typing_flush_source_id = g_idle_add_full(G_PRIORITY_HIGH_IDLE, flush_typing,
+                                                        state, NULL);
+}
+
+static void clear_input_display(AppState *state)
+{
+    discard_typing_group(state);
+    remove_placeholder(state);
+    if (state->box && !is_bongo_mode(state)) {
+        GtkWidget *child;
+        while ((child = gtk_widget_get_first_child(state->box)))
+            remove_bubble_widget(child);
+    }
+    on_bongo_key_state(SEEKEY_KEY_STATE_RESET, 0, state);
+    state->last_bubble = NULL;
+    state->last_bubble_count = state->last_key_code = 0;
+    state->last_modifier_mask = 0;
+    memset(state->last_combo, 0, sizeof(state->last_combo));
 }
 
 static void on_key_event(const KeyEventMessage *event, gpointer user_data)
 {
     AppState *state = user_data;
-    const char *typed = NULL;
-
-    if (state->window == NULL || state->box == NULL) return;
-
+    if (event->reset_display) {
+        clear_input_display(state);
+        return;
+    }
+    if (!state->window || !state->box || (event->is_mouse && !state->config.show_mouse))
+        return;
     if (!state->has_seen_input) {
         state->has_seen_input = TRUE;
         remove_placeholder(state);
     }
 
-    /* --- Mouse button events: simple one-shot bubbles --- */
-    if (event->is_mouse) {
-        if (!state->config.show_mouse) return;
+    /* A private record is only a boundary/placeholder. Never look up a code for it. */
+    const char *typed = NULL;
+    if (event->private_typing)
+        typed = "";
+    else if (!event->is_mouse && !event->has_non_shift_modifier && !seekey_is_modifier(event->code))
+        typed = seekey_key_text(event->code, event->shifted, event->caps_lock);
 
-        cancel_active_typing_idle_timeout(state);
-        clear_typing_group(state);
-        state->typing_remove_timeout_id = 0;
-        detach_last_bubble(state);
-
-        GtkWidget *bubble = seekey_mouse_bubble_new(&state->config, event->code);
-        gtk_box_append(GTK_BOX(state->box), bubble);
-        trim_bubbles(state);
-
-        /* Don't merge mouse repeats — each click is its own bubble. */
-        state->last_bubble = bubble;
-        state->last_bubble_id = ++state->next_id;
-        state->last_bubble_timeout_id =
-            schedule_bubble_timeout(state, bubble, state->last_bubble_id);
-        return;
-    }
-
-    /* When the last bubble was a modifier combo and the incoming event
-     * extends it (more modifiers added, or a non-modifier key added to
-     * a modifier-only bubble), update the label in place instead of
-     * creating a new bubble.  Uses a bitmask comparison so the press
-     * order (e.g. Shift then Ctrl vs Ctrl then Shift) doesn't matter.
-     *
-     * Exception: Shift + a typeable key is not a combo — it is just an
-     * uppercase letter (or shifted symbol) and should render as typed
-     * text, not as "Shift + H". So only merge when there is a non-shift
-     * modifier involved, or the key itself is a modifier. */
-    if (state->config.merge_modifiers &&
-        state->last_bubble != NULL &&
-        !state->last_bubble_fading &&
-        gtk_widget_get_parent(state->last_bubble) != NULL &&
-        state->last_modifier_mask != 0 &&
-        (event->modifier_mask & state->last_modifier_mask) == state->last_modifier_mask &&
-        (event->has_non_shift_modifier || seekey_is_modifier(event->code))) {
-
-        gboolean extends =
-            event->modifier_mask != state->last_modifier_mask ||
-            seekey_is_modifier(state->last_key_code);
-
-        if (extends) {
-            gtk_label_set_text(GTK_LABEL(state->last_bubble), event->combo);
-            g_strlcpy(state->last_combo, event->combo, sizeof(state->last_combo));
-            state->last_key_code = event->code;
-            state->last_modifier_mask = event->modifier_mask;
-
-            cancel_last_bubble_timeout(state);
-            state->last_bubble_timeout_id =
-                schedule_bubble_timeout(state, state->last_bubble, state->last_bubble_id);
-
-            /* Cancel any active typing — we're showing this as a combo. */
-            cancel_active_typing_idle_timeout(state);
-            clear_typing_group(state);
-            state->typing_remove_timeout_id = 0;
+    if (typed != NULL) {
+        state->last_bubble = NULL;
+        const char *text = seekey_typing_display_text(&state->config, typed);
+        if (text != NULL) {
+            append_typing(state, text);
             return;
         }
     }
 
-    if (!event->has_non_shift_modifier && !seekey_is_modifier(event->code)) {
-        typed = seekey_key_text(event->code, event->shifted, event->caps_lock);
+    if (state->typing) {
+        flush_pending_typing(state, FALSE);
+        discard_typing_group(state);
     }
+    if (typed != NULL) return;  /* typing-display=off */
 
-    const char *displayed_typing =
-        seekey_typing_display_text(&state->config, typed);
-    if (typed != NULL && displayed_typing == NULL) {
-        cancel_active_typing_remove_timeout(state);
-        cancel_active_typing_idle_timeout(state);
-        clear_typing_group(state);
-        detach_last_bubble(state);
+    /* Only a modifier-only predecessor can be extended. Ctrl+A is history,
+     * not a slot for the next shortcut that also happens to include Ctrl. */
+    if (!event->is_mouse && state->config.merge_modifiers && state->last_bubble &&
+        !state->last_is_mouse && seekey_is_modifier(state->last_key_code) &&
+        state->last_modifier_mask &&
+        (event->modifier_mask & state->last_modifier_mask) == state->last_modifier_mask &&
+        (seekey_is_modifier(event->code) ? event->modifier_mask != state->last_modifier_mask
+                                         : event->has_non_shift_modifier)) {
+        gtk_label_set_text(GTK_LABEL(state->last_bubble->widget), event->combo);
+        remember_last_event(state, event);
         return;
     }
+    if (state->config.merge_repeats && try_merge_last_bubble(state, event)) return;
 
-    if (displayed_typing != NULL) {
-        detach_last_bubble(state);
-        if (state->typing_label == NULL ||
-            gtk_widget_get_parent(state->typing_label) == NULL) {
-            cancel_active_typing_idle_timeout(state);
-            clear_typing_group(state);
-            state->typing_remove_timeout_id = 0;
-            state->typing_label = seekey_bubble_label_new("");
-            if (g_strcmp0(state->config.typing_display, "full") == 0)
-                state->typing_text = g_string_new(NULL);
-            gtk_label_set_ellipsize(GTK_LABEL(state->typing_label), PANGO_ELLIPSIZE_END);
-            /* typing-max-width is in CSS pixels; convert to chars using a
-             * rough heuristic (≈ pixel / 0.55 / font-size). For default
-             * 20px font this gives ≈ 1.4 chars per CSS px, so 480px ≈ 67 chars. */
-            if (state->config.typing_max_width > 0) {
-                guint chars = (state->config.typing_max_width * 10) /
-                              (state->config.key_font_px * 6);
-                if (chars > 0) {
-                    gtk_label_set_max_width_chars(GTK_LABEL(state->typing_label),
-                                                  (gint)chars);
-                }
-            }
-            gtk_widget_add_css_class(state->typing_label, "typing-bubble");
-            gtk_box_append(GTK_BOX(state->box), state->typing_label);
-            trim_bubbles(state);
-        }
-
-        if (g_strcmp0(state->config.typing_display, "masked") == 0) {
-            gtk_label_set_text(GTK_LABEL(state->typing_label), displayed_typing);
-        } else {
-            if (state->typing_text == NULL)
-                state->typing_text = g_string_new(NULL);
-            g_string_append(state->typing_text, displayed_typing);
-            gtk_label_set_text(GTK_LABEL(state->typing_label),
-                               state->typing_text->str);
-        }
-
-        schedule_typing_timeouts(state);
-        return;
+    GtkWidget *widget;
+    if (event->is_mouse) {
+        widget = seekey_mouse_bubble_new(&state->config, event->code);
+        if (event->occurrences > 1) seekey_mouse_bubble_set_count(widget, event->occurrences);
+    } else {
+        widget = seekey_bubble_label_new(event->combo);
+        gtk_label_set_ellipsize(GTK_LABEL(widget), PANGO_ELLIPSIZE_END);
     }
-
-    cancel_active_typing_idle_timeout(state);
-    clear_typing_group(state);
-    state->typing_remove_timeout_id = 0;
-
-    if (state->config.merge_repeats && try_merge_last_bubble(state, event->combo)) {
-        return;
-    }
-
-    GtkWidget *label = seekey_bubble_label_new(event->combo);
-    gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
-    gtk_box_append(GTK_BOX(state->box), label);
-    trim_bubbles(state);
-
-    remember_last_bubble(state, label, event);
+    state->last_bubble = append_bubble(state, widget);
+    remember_last_event(state, event);
 }
 
 /* "map" signal callback: called once the window is realized and the
@@ -526,7 +472,7 @@ static void on_key_event(const KeyEventMessage *event, gpointer user_data)
  * no-op'd by GDK on some compositors. */
 static void on_window_mapped(GtkWidget *widget, gpointer user_data)
 {
-    (void)user_data;
+    AppState *state = user_data;
     GtkNative *native = gtk_widget_get_native(widget);
     GdkSurface *surface = native != NULL ? gtk_native_get_surface(native) : NULL;
     if (surface == NULL) {
@@ -536,6 +482,8 @@ static void on_window_mapped(GtkWidget *widget, gpointer user_data)
     cairo_region_t *empty = cairo_region_create();
     gdk_surface_set_input_region(surface, empty);
     cairo_region_destroy(empty);
+    if (state->privacy_action)
+        g_simple_action_set_enabled(state->privacy_action, TRUE);
     g_print(_("seekey: input region set to empty (click-through enabled)\n"));
 }
 
@@ -598,6 +546,100 @@ static void detect_compositor(void)
     g_free(normalized_name);
 }
 
+static void start_capture(AppState *state)
+{
+    const char *seat = state->session ? seekey_session_guard_get_seat(state->session) : NULL;
+    if (!seat || !state->window || state->input) return;
+    GError *error = NULL;
+    gboolean bongo = is_bongo_mode(state);
+    state->input = seekey_input_new(&state->config, seat, bongo ? NULL : on_key_event,
+                                    bongo ? on_bongo_key_state : NULL, state, &error);
+    if (!state->input) {
+        g_printerr(_("seekey: %s\n"), error->message);
+        g_clear_error(&error);
+        return;
+    }
+    if (!seekey_input_has_keyboard(state->input))
+        g_printerr(_("seekey: no readable keyboard found; waiting for /dev/input devices or permission changes\n"));
+    seekey_input_start(state->input);
+}
+
+static void session_changed(gboolean allowed, gpointer data)
+{
+    AppState *state = data;
+    if (allowed) {
+        start_capture(state);
+    } else {
+        g_clear_pointer(&state->input, seekey_input_free);
+        clear_input_display(state);
+    }
+}
+
+static void tighten_privacy(AppState *state, const char *mode)
+{
+    if (seekey_privacy_rank(mode) <= seekey_privacy_rank(state->config.typing_display)) return;
+    /* No in-flight producer, queued callback, typed label or held paw from the
+     * old policy may survive an acknowledgement. Resume with fresh readers. */
+    g_clear_pointer(&state->input, seekey_input_free);
+    clear_input_display(state);
+    g_strlcpy(state->config.typing_display, mode, sizeof(state->config.typing_display));
+    start_capture(state);
+    if (state->privacy_action)
+        g_simple_action_set_state(state->privacy_action, g_variant_new_string(mode));
+}
+
+static void privacy_action_requested(GSimpleAction *action, GVariant *value, gpointer data)
+{
+    tighten_privacy(data, g_variant_get_string(value, NULL));
+}
+
+static void privacy_file_changed(GFileMonitor *monitor, GFile *file, GFile *other,
+                                 GFileMonitorEvent event, gpointer data)
+{
+    if (event != G_FILE_MONITOR_EVENT_CREATED && event != G_FILE_MONITOR_EVENT_CHANGES_DONE_HINT)
+        return;
+    g_autofree char *path = g_file_get_path(file);
+    g_autoptr(GKeyFile) keyfile = g_key_file_new();
+    g_autoptr(GError) error = NULL;
+    if (!g_key_file_load_from_file(keyfile, path, G_KEY_FILE_NONE, &error)) {
+        if (!g_error_matches(error, G_FILE_ERROR, G_FILE_ERROR_NOENT))
+            tighten_privacy(data, "off");
+        return;
+    }
+    g_autofree char *mode = g_key_file_get_string(keyfile, "general", "typing-display", NULL);
+    if (mode) tighten_privacy(data, seekey_privacy_rank(mode) < 0 ? "off" : mode);
+}
+
+static void palette_changed(GFileMonitor *monitor, GFile *file, GFile *other,
+                            GFileMonitorEvent event, gpointer data)
+{
+    if (event != G_FILE_MONITOR_EVENT_CHANGES_DONE_HINT &&
+        event != G_FILE_MONITOR_EVENT_CREATED) return;
+    AppState *state = data;
+    g_autofree char *path = g_file_get_path(file);
+    if (!state->window || !seekey_config_refresh_palette(&state->config, path, NULL)) return;
+    g_autofree char *css = seekey_style_build_css(&state->config);
+    gtk_css_provider_load_from_string(state->style, css);
+    seekey_glass_update_colors(state->window, &state->config);
+}
+
+static void watch_palette(AppState *state)
+{
+    const SeekeyConfig *config = &state->config;
+    /* No watcher for static themes, and no window, input or desktop polling. */
+    gboolean dynamic = g_str_equal(config->theme, "matugen");
+    for (gsize i = 0; !dynamic && i < SEEKEY_THEME_COLOR_COUNT; i++)
+        dynamic = config->matugen_raw_values[i][0] != '\0';
+    if (!dynamic) return;
+    g_autofree char *implicit = config->matugen_path[0] ? NULL : seekey_matugen_resolve_path(0, NULL);
+    const char *path = config->matugen_path[0] ? config->matugen_path : implicit;
+    if (!path) return;
+    g_autoptr(GFile) file = g_file_new_for_path(path);
+    state->palette_monitor = g_file_monitor_file(file, G_FILE_MONITOR_NONE, NULL, NULL);
+    if (state->palette_monitor)
+        g_signal_connect(state->palette_monitor, "changed", G_CALLBACK(palette_changed), state);
+}
+
 static void activate(GtkApplication *app, gpointer user_data)
 {
     AppState *state = user_data;
@@ -609,9 +651,20 @@ static void activate(GtkApplication *app, gpointer user_data)
 
     detect_compositor();
 
-    seekey_style_install(&state->config);
+    state->style = seekey_style_install(&state->config);
 
-    GtkWidget *window = gtk_application_window_new(app);
+    if (is_bongo_mode(state)) {
+        GError *art_error = NULL;
+        if (!seekey_bongo_art_load(&state->bongo_art, &art_error)) {
+            g_printerr(_("seekey: %s\n"), art_error->message);
+            g_clear_error(&art_error);
+            state->exit_status = 2;
+            g_application_quit(G_APPLICATION(app));
+            return;
+        }
+    }
+
+    GtkWidget *window = seekey_glass_window_new(app);
     state->window = window;
     g_object_add_weak_pointer(G_OBJECT(window),
                               (gpointer *)&state->window);
@@ -632,15 +685,22 @@ static void activate(GtkApplication *app, gpointer user_data)
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL,
                                  (int)state->config.box_spacing);
     state->box = box;
+    g_object_add_weak_pointer(G_OBJECT(box), (gpointer *)&state->box);
     gtk_widget_set_halign(box, configured_halign(&state->config));
     gtk_widget_set_valign(box, GTK_ALIGN_END);
     gtk_widget_add_css_class(box, "overlay-root");
     gtk_window_set_child(GTK_WINDOW(window), box);
 
-    state->placeholder = seekey_bubble_label_new(state->config.placeholder_text);
-    gtk_widget_add_css_class(state->placeholder, "placeholder-bubble");
-    gtk_box_append(GTK_BOX(state->box), state->placeholder);
-    if (state->config.preview_child) populate_preview_bubbles(state);
+    if (is_bongo_mode(state)) {
+        create_bongo_view(state);
+    } else {
+        state->placeholder = seekey_bubble_label_new(state->config.placeholder_text);
+        g_object_add_weak_pointer(G_OBJECT(state->placeholder), (gpointer *)&state->placeholder);
+        gtk_widget_add_css_class(state->placeholder, "placeholder-bubble");
+        gtk_box_append(GTK_BOX(state->box), state->placeholder);
+        if (state->config.preview_child) populate_preview_bubbles(state);
+        watch_palette(state);
+    }
 
     /* Resolve monitor from saved state (if any). NULL = let the
      * compositor / layer-shell choose. */
@@ -676,6 +736,8 @@ static void activate(GtkApplication *app, gpointer user_data)
                      "seekey:       Check the reason above and the layer-shell setting. Supported compositors also need gtk4-layer-shell.\n"
                      "seekey:       See https://github.com/Nakanomk/Seekey/wiki/Window-Position for details.\n"));
         g_clear_error(&layer_error);
+    } else {
+        seekey_glass_attach(window, &state->config);
     }
 
     /* Persist the monitor we are now on, regardless of how we exit.
@@ -711,30 +773,20 @@ static void activate(GtkApplication *app, gpointer user_data)
      * Set on the "map" signal so the underlying wl_surface is already
      * realized; calling earlier (before present / map) is a silent
      * no-op on some compositors. */
-    g_signal_connect(window, "map", G_CALLBACK(on_window_mapped), NULL);
+    g_signal_connect(window, "map", G_CALLBACK(on_window_mapped), state);
 
     if (!state->config.preview_child) {
-        GError *input_error = NULL;
-        state->input =
-            seekey_input_new(&state->config, on_key_event, state, &input_error);
-        if (state->input == NULL) {
-            g_printerr(_("seekey: %s\n"), input_error->message);
-            if (g_error_matches(input_error, G_IO_ERROR, G_IO_ERROR_BUSY)) {
-                g_clear_error(&input_error);
-                gtk_window_destroy(GTK_WINDOW(window));
-                g_application_quit(G_APPLICATION(app));
-                return;
-            } else {
-                g_printerr(_("seekey: grant read access to /dev/input/event* or run a quick test as root.\n"));
-            }
-            g_clear_error(&input_error);
-        } else {
-            if (!seekey_input_has_keyboard(state->input)) {
-                g_printerr(_("seekey: no readable keyboard found; waiting for /dev/input devices or permission changes\n"));
-                g_printerr(_("seekey: grant read access to /dev/input/event* or run a quick test as root.\n"));
-            }
-            seekey_input_start(state->input);
-        }
+        /* A permanent input-group grant is not evidence that this login is
+         * active. Start with no device handles until login1 attests the seat. */
+        state->session = seekey_session_guard_new(session_changed, state);
+        g_print(_("seekey: input waits for login1 to verify an active, unlocked local session\n"));
+        g_autofree char *default_path = NULL;
+        const char *path = state->config.config_path;
+        if (!*path) path = default_path = seekey_default_save_path();
+        g_autoptr(GFile) file = g_file_new_for_path(path);
+        state->privacy_monitor = g_file_monitor_file(file, G_FILE_MONITOR_NONE, NULL, NULL);
+        if (state->privacy_monitor)
+            g_signal_connect(state->privacy_monitor, "changed", G_CALLBACK(privacy_file_changed), state);
     }
 
     gtk_window_present(GTK_WINDOW(window));
@@ -751,6 +803,16 @@ static void quit_overlay_action(GSimpleAction *action, GVariant *parameter,
 static void shutdown_app(GApplication *app, gpointer user_data)
 {
     AppState *state = user_data;
+    g_clear_object(&state->palette_monitor);
+    if (state->style) {
+        gtk_style_context_remove_provider_for_display(gdk_display_get_default(),
+                                                      GTK_STYLE_PROVIDER(state->style));
+        g_clear_object(&state->style);
+    }
+    g_clear_object(&state->privacy_monitor);
+    g_clear_pointer(&state->session, seekey_session_guard_free);
+    g_clear_object(&state->privacy_action);
+    g_clear_pointer(&state->input, seekey_input_free);
 
     /* Persist which monitor the window was on so the next launch can
      * restore it. Failure is silent — the state file is best-effort.
@@ -776,12 +838,27 @@ static void shutdown_app(GApplication *app, gpointer user_data)
         }
     }
 
-    cancel_active_typing_remove_timeout(state);
-    cancel_active_typing_idle_timeout(state);
-    clear_typing_group(state);
-    state->box = NULL;
-    seekey_input_free(state->input);
-    state->input = NULL;
+    if (state->bongo_preview_timeout_id != 0) {
+        g_source_remove(state->bongo_preview_timeout_id);
+        state->bongo_preview_timeout_id = 0;
+    }
+    if (state->bongo_area != NULL) {
+        gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(state->bongo_area),
+                                       NULL, NULL, NULL);
+        g_object_remove_weak_pointer(G_OBJECT(state->bongo_area),
+                                     (gpointer *)&state->bongo_area);
+        state->bongo_area = NULL;
+    }
+    seekey_bongo_art_clear(&state->bongo_art);
+    g_clear_weak_pointer(&state->placeholder);
+    discard_typing_group(state);
+    if (state->box) {
+        for (GtkWidget *child = gtk_widget_get_first_child(state->box); child;
+             child = gtk_widget_get_next_sibling(child))
+            g_object_set_data(G_OBJECT(child), bubble_data_key, NULL);
+        g_clear_weak_pointer(&state->box);
+    }
+    g_clear_weak_pointer(&state->window);
 }
 
 int main(int argc, char **argv)
@@ -823,8 +900,7 @@ int main(int argc, char **argv)
         return 2;
     }
 
-    gboolean explicit_config =
-        seekey_cli_has_flag(argc, argv, "--config");
+    state.config.explicit_config = seekey_cli_has_flag(argc, argv, "--config");
     gboolean initializing =
         seekey_cli_has_flag(argc, argv, "--init-config");
     gboolean inspecting =
@@ -834,7 +910,7 @@ int main(int argc, char **argv)
         !inspecting &&
         (seekey_cli_has_flag(argc, argv, "--config-tui") ||
          seekey_cli_has_flag(argc, argv, "--config-gui"));
-    if (explicit_config && !initializing && !editing &&
+    if (state.config.explicit_config && !initializing && !editing &&
         !g_file_test(state.config.config_path, G_FILE_TEST_EXISTS)) {
         g_printerr(_("seekey: config file not found: %s\n"),
                    state.config.config_path);
@@ -867,6 +943,14 @@ int main(int argc, char **argv)
         g_clear_error(&error);
         return 2;
     }
+    /* Launching from a menu adds a floor, not a CLI override: a file saved
+     * more privately while the menu was open must win. Never write it back. */
+    const char *floor = g_getenv("SEEKEY_MENU_PRIVACY_FLOOR");
+    if (floor) {
+        if (seekey_privacy_rank(floor) < 0) floor = "off";
+        if (seekey_privacy_rank(floor) > seekey_privacy_rank(state.config.typing_display))
+            g_strlcpy(state.config.typing_display, floor, sizeof(state.config.typing_display));
+    }
 
     gboolean first_desktop_launch = FALSE;
     if (state.config.desktop_launch) {
@@ -888,6 +972,15 @@ int main(int argc, char **argv)
         }
         g_print(_("Wrote config to %s\n"), state.config.config_path);
         return 0;
+    }
+
+    /* CLI theme selection follows file loading. Resolve it for both the
+     * renderer and --print-config, but leave editor inputs dynamic. */
+    if ((inspecting || (!state.config.config_gui && !state.config.config_tui)) &&
+        !seekey_config_resolve_matugen(&state.config, &error)) {
+        g_printerr(_("seekey: %s\n"), error->message);
+        g_clear_error(&error);
+        return 2;
     }
 
     if (state.config.print_config) {
@@ -933,16 +1026,6 @@ int main(int argc, char **argv)
         return 0;
     }
 
-    /* CLI theme selection happens after file loading. Resolve references it
-     * introduced before constructing CSS for the real overlay. Config init
-     * and editors intentionally keep the references so future Matugen runs
-     * remain dynamic. */
-    if (!seekey_config_resolve_matugen(&state.config, &error)) {
-        g_printerr(_("seekey: %s\n"), error->message);
-        g_clear_error(&error);
-        return 2;
-    }
-
     if (!state.config.preview_child) {
         state.runtime_lock =
             seekey_runtime_lock_acquire("seekey-overlay.lock", &error);
@@ -984,6 +1067,12 @@ int main(int argc, char **argv)
         };
         g_action_map_add_action_entries(G_ACTION_MAP(app), actions,
                                         G_N_ELEMENTS(actions), app);
+        state.privacy_action = g_simple_action_new_stateful("tighten-privacy", G_VARIANT_TYPE_STRING,
+            g_variant_new_string(state.config.typing_display));
+        g_simple_action_set_enabled(state.privacy_action, FALSE);
+        g_signal_connect(state.privacy_action, "activate", G_CALLBACK(privacy_action_requested), &state);
+        g_signal_connect(state.privacy_action, "change-state", G_CALLBACK(privacy_action_requested), &state);
+        g_action_map_add_action(G_ACTION_MAP(app), G_ACTION(state.privacy_action));
     }
     g_signal_connect(app, "activate", G_CALLBACK(activate), &state);
     g_signal_connect(app, "shutdown", G_CALLBACK(shutdown_app), &state);

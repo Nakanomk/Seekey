@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="seekey_stacklife_v1">
+  <copyright>Copyright 2026 Seekey contributors. SPDX-License-Identifier: MIT</copyright>
+  <interface name="seekey_stacklife_manager_v1" version="1">
+    <description summary="compositor-rendered StackLife material for a Seekey layer">
+      Presence of this private global means the compositor can draw the optical
+      material. Only a layer surface in the seekey namespace is a receiver.
+      The client provides ink separately in its ordinary surface buffer.
+      This protocol cannot return pixels or read another surface.
+    </description>
+    <request name="destroy" type="destructor">
+      <description summary="release the manager">
+        Already committed material belongs to its wl_surface.
+      </description>
+    </request>
+    <request name="set_bubbles">
+      <description summary="replace all surface-local optical receivers on the next commit">
+        Up to 20 records, each exactly ten native-endian 32-bit words:
+        signed x, y, width, height and corner radius (logical surface units);
+        tint and wash (unpremultiplied sRGB 0xRRGGBBAA, wash A is 255);
+        flags (bit 0: dark scheme, bit 1: tint specified); opacity (0..65535);
+        unpremultiplied solid fallback fill (0xRRGGBBAA). Other flag bits are zero.
+        Width and height must be positive, radius nonnegative, and all signed
+        fields at most 32768 in magnitude. Invalid lists are ignored as a unit.
+        Empty removes all receivers. State is double-buffered with surface commits.
+        No key codes, labels or identifiers.
+      </description>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="bubbles" type="array"/>
+    </request>
+  </interface>
+</protocol>

@@ -13,7 +13,11 @@ char *seekey_style_build_css(const SeekeyConfig *config)
         font_rule = g_strdup_printf("  font-family: \"%s\";",
                                     font_family != NULL ? font_family : "Sans");
     }
+    const char *fill = config->swap_accent_edge ? config->border_color : config->background;
+    const char *idle_fill = config->swap_accent_edge ? config->placeholder_border_color : config->placeholder_background;
     char *css = g_strdup_printf(
+        "@define-color seekey_key_tint %s;"
+        "@define-color seekey_idle_tint %s;"
         "window.seekey-overlay { background: transparent; }"
         ".overlay-root {"
         "  padding: %upx;"
@@ -24,7 +28,7 @@ char *seekey_style_build_css(const SeekeyConfig *config)
         "  padding: %upx %upx;"
         "  border-radius: %upx;"
         "  color: %s;"
-        "  background: %s;"
+        "  background: @seekey_key_tint;"
         "  border: %upx solid %s;"
         "  box-shadow: %s;"
         "%s"
@@ -39,33 +43,39 @@ char *seekey_style_build_css(const SeekeyConfig *config)
         "}"
         ".placeholder-bubble {"
         "  color: %s;"
-        "  background: %s;"
+        "  background-color: @seekey_idle_tint;"
         "  border-color: %s;"
         "}"
-        ".fading { opacity: 0; }",
+        ".fading { opacity: 0; }"
+        /* The compositor supplies the face, rim and shadow. Keep the same
+         * border box for layout. Only the ink is painted into our buffer. */
+        ".stacklife-optics .key-bubble { background: transparent;"
+        "  border-color: transparent; box-shadow: none; opacity: 1; transition: none; }",
+        fill,
+        idle_fill,
         config->overlay_padding,
         config->key_min_width,
         config->key_padding_y,
         config->key_padding_x,
-        config->key_radius,
+        /* GTK clamps equal circular radii to half the shorter allocation.
+         * A percentage would give an ellipse rather than semicircular ends. */
+        config->key_radius == SEEKEY_RADIUS_AUTO ? 9999u : config->key_radius,
         config->foreground,
-        config->background,
         config->key_border_width,
-        config->border_color,
+        config->swap_accent_edge ? config->background : config->border_color,
         config->shadow,
         font_rule,
         config->key_font_px,
         config->key_font_weight,
         config->fade_ms,
         config->placeholder_foreground,
-        config->placeholder_background,
-        config->placeholder_border_color);
+        config->swap_accent_edge ? config->placeholder_background : config->placeholder_border_color);
     g_free(font_rule);
     g_free(font_family);
     return css;
 }
 
-void seekey_style_install(const SeekeyConfig *config)
+GtkCssProvider *seekey_style_install(const SeekeyConfig *config)
 {
     GtkCssProvider *provider = gtk_css_provider_new();
     char *css = seekey_style_build_css(config);
@@ -74,7 +84,7 @@ void seekey_style_install(const SeekeyConfig *config)
     gtk_style_context_add_provider_for_display(
         gdk_display_get_default(), GTK_STYLE_PROVIDER(provider),
         GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
-    g_object_unref(provider);
+    return provider;
 }
 
 static GtkWidget *style_bubble(GtkWidget *widget)
@@ -84,11 +94,16 @@ static GtkWidget *style_bubble(GtkWidget *widget)
     return widget;
 }
 
-GtkWidget *seekey_bubble_label_new(const char *text)
+static GtkWidget *single_line_label(const char *text)
 {
     GtkWidget *label = gtk_label_new(text);
     gtk_label_set_single_line_mode(GTK_LABEL(label), TRUE);
-    return style_bubble(label);
+    return label;
+}
+
+GtkWidget *seekey_bubble_label_new(const char *text)
+{
+    return style_bubble(single_line_label(text));
 }
 
 static void draw_mouse_icon(GtkDrawingArea *area, cairo_t *cr, int width,
@@ -152,21 +167,42 @@ static void draw_mouse_icon(GtkDrawingArea *area, cairo_t *cr, int width,
 GtkWidget *seekey_mouse_bubble_new(const SeekeyConfig *config, guint code)
 {
     const char *override = seekey_key_icon(code, config);
-    if (override != NULL) return seekey_bubble_label_new(override);
-
     const char *name = seekey_mouse_button_name(code);
-    if (code != BTN_LEFT && code != BTN_RIGHT && code != BTN_MIDDLE &&
-        !(code >= SEEKEY_SCROLL_UP && code <= SEEKEY_SCROLL_RIGHT))
-        return seekey_bubble_label_new(name);
+    GtkWidget *bubble = style_bubble(gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4));
+    GtkWidget *content;
+    if (override != NULL ||
+        (code != BTN_LEFT && code != BTN_RIGHT && code != BTN_MIDDLE &&
+         !(code >= SEEKEY_SCROLL_UP && code <= SEEKEY_SCROLL_RIGHT))) {
+        content = single_line_label(override != NULL ? override : name);
+    } else {
+        content = g_object_new(GTK_TYPE_DRAWING_AREA,
+                               "accessible-role", GTK_ACCESSIBLE_ROLE_IMG, NULL);
+        /* The icon fills the line box; it never sets the row height. */
+        gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(content), (int)config->key_font_px);
+        gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(content), draw_mouse_icon,
+                                       GUINT_TO_POINTER(code), NULL);
+        gtk_accessible_update_property(GTK_ACCESSIBLE(content), GTK_ACCESSIBLE_PROPERTY_LABEL,
+                                       name, -1);
+    }
+    gtk_widget_set_hexpand(content, TRUE);
+    gtk_widget_set_halign(content, GTK_ALIGN_CENTER);
+    gtk_widget_set_hexpand(bubble, FALSE);
+    gtk_box_append(GTK_BOX(bubble), content);
+    return bubble;
+}
 
-    GtkWidget *area = g_object_new(GTK_TYPE_DRAWING_AREA,
-                                   "accessible-role", GTK_ACCESSIBLE_ROLE_IMG, NULL);
-    /* Reserve horizontal space only. CSS supplies the same line height as
-     * a keyboard bubble; the drawing fits inside it, never the reverse. */
-    gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(area), (int)config->key_font_px);
-    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(area), draw_mouse_icon,
-                                   GUINT_TO_POINTER(code), NULL);
-    gtk_accessible_update_property(GTK_ACCESSIBLE(area), GTK_ACCESSIBLE_PROPERTY_LABEL,
-                                   name, -1);
-    return style_bubble(area);
+void seekey_mouse_bubble_set_count(GtkWidget *bubble, guint count)
+{
+    GtkWidget *content = gtk_widget_get_first_child(bubble);
+    GtkWidget *label = gtk_widget_get_next_sibling(content);
+    if (count <= 1) {
+        if (label != NULL) gtk_box_remove(GTK_BOX(bubble), label);
+        return;
+    }
+    char text[24];
+    g_snprintf(text, sizeof(text), "x%u", count);
+    if (label == NULL)
+        gtk_box_append(GTK_BOX(bubble), single_line_label(text));
+    else
+        gtk_label_set_text(GTK_LABEL(label), text);
 }

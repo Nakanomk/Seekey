@@ -1,0 +1,572 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -89,6 +89,9 @@
+ sd-notify = "0.5.0"
+ serde.workspace = true
+ serde_json.workspace = true
++# Compose's geometry-only Alpha8 drop shadow uses Skia's raster mask filter.
++# CPU-only release archive (no Skia GL/Vulkan, text shaping or SVG).
++skia-safe = "=0.93.1"
+ smithay-drm-extras.workspace = true
+ tracing-subscriber.workspace = true
+ tracing.workspace = true
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -442,6 +442,8 @@
+  "cexpr",
+  "clang-sys",
+  "itertools",
++ "log",
++ "prettyplease",
+  "proc-macro2",
+  "quote",
+  "regex",
+@@ -1120,6 +1122,16 @@
+ dependencies = [
+  "memoffset",
+  "rustc_version",
++]
++
++[[package]]
++name = "filetime"
++version = "0.2.29"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "5c287a33c7f0a620c38e641e7f60827713987b3c0f26e8ddc9462cc69cf75759"
++dependencies = [
++ "cfg-if",
++ "libc",
+ ]
+ 
+ [[package]]
+@@ -2279,6 +2291,7 @@
+  "sd-notify",
+  "serde",
+  "serde_json",
++ "skia-safe",
+  "smithay",
+  "smithay-drm-extras",
+  "tracing",
+@@ -3476,6 +3489,33 @@
+ version = "1.0.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "b2aa850e253778c88a04c3d7323b043aeda9d3e30d5971937c1855769763678e"
++
++[[package]]
++name = "skia-bindings"
++version = "0.93.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "2359f7e30c9da3f322f8ca3d4ec0abbc12a40035ce758309db0cdab07b5d4476"
++dependencies = [
++ "bindgen",
++ "cc",
++ "flate2",
++ "heck 0.5.0",
++ "pkg-config",
++ "regex",
++ "serde_json",
++ "tar",
++ "toml",
++]
++
++[[package]]
++name = "skia-safe"
++version = "0.93.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "7f9e837ea9d531c9efee8f980bfcdb7226b21db0285b0c3171d8be745829f940"
++dependencies = [
++ "bitflags 2.11.1",
++ "skia-bindings",
++]
+ 
+ [[package]]
+ name = "slab"
+@@ -3661,6 +3701,17 @@
+  "pkg-config",
+  "toml",
+  "version-compare",
++]
++
++[[package]]
++name = "tar"
++version = "0.4.46"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "3f6221d9a6003c78398e3b239969f352578258df48c8eb051caadae0015bc840"
++dependencies = [
++ "filetime",
++ "libc",
++ "xattr",
+ ]
+ 
+ [[package]]
+@@ -4701,6 +4752,16 @@
+ checksum = "ea6fc2961e4ef194dcbfe56bb845534d0dc8098940c7e5c012a258bfec6701bd"
+ 
+ [[package]]
++name = "xattr"
++version = "1.6.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "32e45ad4206f6d2479085147f02bc2ef834ac85886624a23575ae137c8aa8156"
++dependencies = [
++ "libc",
++ "rustix 1.1.4",
++]
++
++[[package]]
+ name = "xcursor"
+ version = "0.3.10"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+--- a/src/backend/tty.rs
++++ b/src/backend/tty.rs
+@@ -832,6 +832,7 @@
+             let gles_renderer = renderer.as_gles_renderer();
+             resources::init(gles_renderer);
+             shaders::init(gles_renderer);
++            let stacklife_available = shaders::Shaders::get(gles_renderer).stacklife.is_some();
+ 
+             let config = self.config.borrow();
+             if let Some(src) = config.animations.window_resize.custom_shader.as_deref() {
+@@ -860,6 +861,7 @@
+                     &default_feedback,
+                 );
+             assert!(self.dmabuf_global.replace(dmabuf_global).is_none());
++            niri.set_stacklife_available(stacklife_available);
+ 
+             // Update the dmabuf feedbacks for all surfaces.
+             for (node, device) in self.devices.iter_mut() {
+@@ -1166,6 +1168,7 @@
+ 
+             if was_last && render_node == self.primary_render_node {
+                 debug!("destroying the primary renderer");
++                niri.set_stacklife_available(false);
+ 
+                 match self.gpu_manager.single_renderer(&self.primary_render_node) {
+                     Ok(mut renderer) => renderer.unbind_wl_display(),
+--- a/src/backend/winit.rs
++++ b/src/backend/winit.rs
+@@ -157,6 +157,7 @@
+ 
+         resources::init(renderer);
+         shaders::init(renderer);
++        niri.set_stacklife_available(shaders::Shaders::get(renderer).stacklife.is_some());
+ 
+         let config = self.config.borrow();
+         if let Some(src) = config.animations.window_resize.custom_shader.as_deref() {
+--- a/src/layer/mapped.rs
++++ b/src/layer/mapped.rs
+@@ -12,7 +12,9 @@
+ use crate::layout::shadow::Shadow;
+ use crate::niri_render_elements;
+ use crate::render_helpers::background_effect::BackgroundEffectElement;
++use crate::render_helpers::framebuffer_effect::stacklife::StackLife;
+ use crate::render_helpers::renderer::NiriRenderer;
++use crate::render_helpers::shaders::Shaders;
+ use crate::render_helpers::shadow::ShadowRenderElement;
+ use crate::render_helpers::solid_color::{SolidColorBuffer, SolidColorRenderElement};
+ use crate::render_helpers::surface::push_elements_from_surface_tree;
+@@ -44,6 +46,9 @@
+ 
+     /// The blur config, passed for background effect rendering.
+     blur_config: niri_config::Blur,
++
++    /// Private material state is populated only for the Seekey layer namespace.
++    stacklife: Option<StackLife>,
+ 
+     /// The view size for the layer surface's output.
+     view_size: Size<f64, Logical>,
+@@ -89,6 +94,7 @@
+             scale,
+             shadow: Shadow::new(shadow_config),
+             blur_config: config.blur,
++            stacklife: None,
+             clock,
+         }
+     }
+@@ -119,6 +125,9 @@
+             .to_logical(self.scale);
+ 
+         self.block_out_buffer.resize(size);
++        if self.surface.namespace() == "seekey" {
++            StackLife::update(&mut self.stacklife, self.surface.wl_surface(), size, self.scale);
++        }
+ 
+         let radius = self.rules.geometry_corner_radius.unwrap_or_default();
+         // FIXME: is_active based on keyboard focus?
+@@ -230,6 +239,18 @@
+         }
+ 
+         let location = location.to_physical_precise_round(scale).to_logical(scale);
++        if let Some(stacklife) = &self.stacklife {
++            // Render elements are submitted front-to-back. Ink was submitted above; the
++            // framebuffer effect sees only the scene *below* this layer, never its own glyphs.
++            // Do not substitute the configured layer-wide (possibly xray) background effect.
++            if !should_block_out && alpha > 0. {
++                let flat = Shaders::get(ctx.renderer).stacklife.is_none();
++                stacklife.render(ns, location, alpha, flat, |elem| {
++                    push(elem.into());
++                });
++            }
++            return;
++        }
+         self.shadow
+             .render(ctx.renderer, location, &mut |elem| push(elem.into()));
+ 
+--- a/src/niri.rs
++++ b/src/niri.rs
+@@ -311,6 +311,7 @@
+     pub gamma_control_manager_state: GammaControlManagerState,
+     pub activation_state: XdgActivationState,
+     pub mutter_x11_interop_state: MutterX11InteropManagerState,
++    seekey_stacklife_global: Option<GlobalId>,
+ 
+     // This will not work as is outside of tests, so it is gated with #[cfg(test)] for now. In
+     // particular, shaders will need to learn about the single pixel buffer. Also, it must be
+@@ -2559,6 +2560,7 @@
+             gamma_control_manager_state,
+             activation_state,
+             mutter_x11_interop_state,
++            seekey_stacklife_global: None,
+             #[cfg(test)]
+             single_pixel_buffer_state,
+ 
+@@ -2897,32 +2899,18 @@
+         Output::from_resource(wl_output).filter(|output| self.output_exists(output))
+     }
+ 
+-    pub fn remove_output(&mut self, output: &Output) {
+-        for layer in layer_map_for_output(output).layers() {
+-            layer.layer_surface().send_close();
+-        }
+-
+-        self.layout.remove_output(output);
+-        self.global_space.unmap_output(output);
+-        self.reposition_outputs(None);
+-        self.gamma_control_manager_state.output_removed(output);
+-
+-        let state = self.output_state.remove(output).unwrap();
+-
+-        match state.redraw_state {
+-            RedrawState::Idle => (),
+-            RedrawState::Queued => (),
+-            RedrawState::WaitingForVBlank { .. } => (),
+-            RedrawState::WaitingForEstimatedVBlank(token) => self.event_loop.remove(token),
+-            RedrawState::WaitingForEstimatedVBlankAndQueued(token) => self.event_loop.remove(token),
+-        }
+-
+-        self.stop_casts_for_target(CastTarget::output(output));
+-        self.screencopy_state.remove_output(output);
+-
+-        // Disable the output global and remove some time later to give the clients some time to
+-        // process it.
+-        let global = state.global;
++    pub(crate) fn set_stacklife_available(&mut self, available: bool) {
++        if available {
++            self.seekey_stacklife_global.get_or_insert_with(|| {
++                crate::protocols::seekey_stacklife::register(&self.display_handle)
++            });
++        } else if let Some(global) = self.seekey_stacklife_global.take() {
++            self.retire_global(global);
++        }
++    }
++
++    // Allow clients time to handle global_remove before a racing bind would become fatal.
++    fn retire_global(&self, global: GlobalId) {
+         self.display_handle.disable_global::<State>(global.clone());
+         self.event_loop
+             .insert_source(
+@@ -2936,6 +2924,32 @@
+                 },
+             )
+             .unwrap();
++    }
++
++    pub fn remove_output(&mut self, output: &Output) {
++        for layer in layer_map_for_output(output).layers() {
++            layer.layer_surface().send_close();
++        }
++
++        self.layout.remove_output(output);
++        self.global_space.unmap_output(output);
++        self.reposition_outputs(None);
++        self.gamma_control_manager_state.output_removed(output);
++
++        let state = self.output_state.remove(output).unwrap();
++
++        match state.redraw_state {
++            RedrawState::Idle => (),
++            RedrawState::Queued => (),
++            RedrawState::WaitingForVBlank { .. } => (),
++            RedrawState::WaitingForEstimatedVBlank(token) => self.event_loop.remove(token),
++            RedrawState::WaitingForEstimatedVBlankAndQueued(token) => self.event_loop.remove(token),
++        }
++
++        self.stop_casts_for_target(CastTarget::output(output));
++        self.screencopy_state.remove_output(output);
++
++        self.retire_global(state.global);
+ 
+         match mem::take(&mut self.lock_state) {
+             LockState::Locking(confirmation) => {
+--- a/src/protocols/mod.rs
++++ b/src/protocols/mod.rs
+@@ -4,6 +4,7 @@
+ pub mod mutter_x11_interop;
+ pub mod output_management;
+ pub mod screencopy;
++pub mod seekey_stacklife;
+ pub mod virtual_pointer;
+ 
+ pub mod raw;
+--- a/src/protocols/raw.rs
++++ b/src/protocols/raw.rs
+@@ -23,3 +23,29 @@
+         }
+     }
+ }
++
++pub mod seekey_stacklife {
++    pub mod v1 {
++        pub use self::generated::server;
++
++        mod generated {
++            pub mod server {
++                #![allow(dead_code, non_camel_case_types, unused_unsafe, unused_variables)]
++                #![allow(non_upper_case_globals, non_snake_case, unused_imports)]
++                #![allow(missing_docs, clippy::all)]
++
++                use smithay::reexports::wayland_server;
++                use wayland_server::protocol::*;
++
++                pub mod __interfaces {
++                    use smithay::reexports::wayland_server;
++                    use wayland_server::protocol::__interfaces::*;
++                    wayland_scanner::generate_interfaces!("resources/seekey-stacklife-v1.xml");
++                }
++                use self::__interfaces::*;
++
++                wayland_scanner::generate_server_code!("resources/seekey-stacklife-v1.xml");
++            }
++        }
++    }
++}
+--- a/src/render_helpers/framebuffer_effect.rs
++++ b/src/render_helpers/framebuffer_effect.rs
+@@ -20,7 +20,10 @@
+ use crate::render_helpers::shaders::{mat3_uniform, Shaders};
+ use crate::utils::region::TransformedRegion;
+ 
+-#[derive(Debug)]
++pub mod stacklife;
++mod stacklife_shadow;
++
++#[derive(Debug, Clone)]
+ pub struct FramebufferEffect {
+     id: Id,
+     commit: CommitCounter,
+@@ -38,6 +41,7 @@
+     blur_options: Option<BlurOptions>,
+     noise: f32,
+     saturation: f32,
++    stacklife: Option<stacklife::Material>,
+ }
+ 
+ #[derive(Debug)]
+@@ -89,6 +93,7 @@
+             blur_options,
+             noise,
+             saturation,
++            stacklife: None,
+         }
+     }
+ }
+@@ -147,8 +152,12 @@
+         self.geometry.to_physical_precise_round(scale)
+     }
+ 
++    fn alpha(&self) -> f32 {
++        self.stacklife.as_ref().map_or(1., |m| m.alpha)
++    }
++
+     fn is_framebuffer_effect(&self) -> bool {
+-        true
++        !self.stacklife.as_ref().is_some_and(|m| m.flat)
+     }
+ }
+ 
+@@ -162,7 +171,7 @@
+     ) -> Result<(), GlesError> {
+         let _span = tracy_client::span!("FramebufferEffectElement::capture_framebuffer");
+         let location = gpu_span_location!("FramebufferEffectElement::capture_framebuffer");
+-        frame.with_gpu_span(location, |frame| {
++        let result = frame.with_gpu_span(location, |frame| {
+             let output_rect = Rectangle::from_size(frame.output_size());
+             let transform = frame.transformation();
+ 
+@@ -213,6 +222,8 @@
+             let size = transform.transform_size(size);
+ 
+             let size = size.to_logical(1).to_buffer(1, Transform::Normal);
++            let full = size;
++            let size = self.stacklife.as_ref().map_or(size, |m| m.first_size(full));
+ 
+             // Recreate framebuffer if needed.
+             if inner
+@@ -227,7 +238,11 @@
+             } else {
+                 trace!("creating framebuffer texture sized {} × {}", size.w, size.h);
+                 let renderer = guard.as_mut();
+-                let texture = renderer.create_buffer(Fourcc::Abgr8888, size)?;
++                let texture = if self.stacklife.is_some() {
++                    stacklife::texture(renderer, size)?
++                } else {
++                    renderer.create_buffer(Fourcc::Abgr8888, size)?
++                };
+                 inner.framebuffer.insert(texture)
+             };
+ 
+@@ -297,6 +312,17 @@
+                 }
+             })??;
+ 
++            if let Some(material) = &self.stacklife {
++                let mut guard = frame.renderer();
++                let mut private = cache
++                    .get_or_insert::<RefCell<stacklife::Cache>, _>(Default::default)
++                    .borrow_mut();
++                inner.intermediate = material.gaussian(
++                    guard.as_mut(), framebuffer, full, &mut private.scratch,
++                )?;
++                return Ok(());
++            }
++
+             // If blur is off, use the unblurred texture.
+             if self.blur_options.is_none() {
+                 inner.intermediate = Some(framebuffer.clone());
+@@ -315,7 +341,14 @@
+             }
+ 
+             Ok(())
+-        })
++        });
++        if let (Some(_), Err(err)) = (&self.stacklife, &result) {
++            // Never show an old donor or abort presentation of other windows when this
++            // private effect fails. draw() uses the flat surface fill.
++            stacklife::report_failure(err);
++            return Ok(());
++        }
++        result
+     }
+ 
+     fn draw(
+@@ -327,6 +360,12 @@
+         _opaque_regions: &[Rectangle<i32, Physical>],
+         cache: Option<&UserDataMap>,
+     ) -> Result<(), GlesError> {
++        if let Some(material) = &self.stacklife {
++            let cached = cache.and_then(|cache| cache.get::<RefCell<Inner>>());
++            if material.flat || cached.is_none_or(|inner| inner.borrow().intermediate.is_none()) {
++                return material.draw_flat(frame, src, dst, damage);
++            }
++        }
+         let Some(cache) = cache else {
+             return Ok(());
+         };
+@@ -387,6 +426,13 @@
+             src_loc + clamp_offset.to_f64().upscale(dst_to_src).to_logical(1.),
+             clamped_dst.size.to_f64().upscale(dst_to_src).to_logical(1.),
+         );
++
++        if let Some(material) = &self.stacklife {
++            let mut private = cache
++                .get_or_insert::<RefCell<stacklife::Cache>, _>(Default::default)
++                .borrow_mut();
++            return material.draw(frame, texture, crop, clamped_dst, damage, &mut private);
++        }
+ 
+         let program = Shaders::get_from_frame(frame).postprocess_and_clip.clone();
+         let uniforms = program
+--- a/src/render_helpers/shaders/mod.rs
++++ b/src/render_helpers/shaders/mod.rs
+@@ -2,7 +2,7 @@
+ 
+ use glam::Mat3;
+ use smithay::backend::renderer::gles::{
+-    GlesError, GlesFrame, GlesRenderer, GlesTexProgram, Uniform, UniformName, UniformType,
++    Capability, GlesError, GlesFrame, GlesRenderer, GlesTexProgram, Uniform, UniformName, UniformType,
+     UniformValue,
+ };
+ 
+@@ -15,12 +15,52 @@
+     pub shadow: Option<ShaderProgram>,
+     pub clipped_surface: Option<GlesTexProgram>,
+     pub postprocess_and_clip: Option<GlesTexProgram>,
++    pub stacklife: Option<StackLifePrograms>,
+     pub resize: Option<ShaderProgram>,
+     pub gradient_fade: Option<GlesTexProgram>,
+     pub blur: Option<BlurProgram>,
+     pub custom_resize: RefCell<Option<ShaderProgram>>,
+     pub custom_close: RefCell<Option<ShaderProgram>>,
+     pub custom_open: RefCell<Option<ShaderProgram>>,
++}
++
++#[derive(Debug, Clone)]
++pub struct StackLifePrograms {
++    pub gaussian: GlesTexProgram,
++    pub material: GlesTexProgram,
++}
++
++impl StackLifePrograms {
++    fn compile(renderer: &mut GlesRenderer) -> Result<Self, GlesError> {
++        let gaussian = renderer.compile_custom_texture_shader(
++            include_str!("stacklife_gaussian.frag"),
++            &[
++                UniformName::new("first_pass", UniformType::_1f),
++                UniformName::new("texel_step", UniformType::_2f),
++                UniformName::new("offsets0", UniformType::_4f),
++                UniformName::new("offsets1", UniformType::_4f),
++                UniformName::new("weights0", UniformType::_4f),
++                UniformName::new("weights1", UniformType::_4f),
++            ],
++        )?;
++        let material = renderer.compile_custom_texture_shader(
++            include_str!("stacklife.frag"),
++            &[
++                UniformName::new("input_to_geo", UniformType::Matrix3x3),
++                UniformName::new("geo_to_input", UniformType::Matrix3x3),
++                UniformName::new("geo_size", UniformType::_2f),
++                UniformName::new("corner_radius", UniformType::_1f),
++                UniformName::new("niri_scale", UniformType::_1f),
++                UniformName::new("bubble_tint", UniformType::_4f),
++                UniformName::new("wash", UniformType::_4f),
++                UniformName::new("dark", UniformType::_1f),
++                UniformName::new("level_size", UniformType::_2f),
++                UniformName::new("shadow_tex", UniformType::_1i),
++                UniformName::new("shadow_crop", UniformType::_4f),
++            ],
++        )?;
++        Ok(Self { gaussian, material })
++    }
+ }
+ 
+ #[derive(Debug, Clone, Copy)]
+@@ -148,11 +188,21 @@
+             })
+             .ok();
+ 
++        // A linked program alone isn't enough: non-xray capture uses glBlitFramebuffer.
++        let stacklife = if renderer.capabilities().contains(&Capability::Blit) {
++            StackLifePrograms::compile(renderer)
++                .map_err(|err| warn!("StackLife material unavailable: {err:?}"))
++                .ok()
++        } else {
++            None
++        };
++
+         Self {
+             border,
+             shadow,
+             clipped_surface,
+             postprocess_and_clip,
++            stacklife,
+             resize,
+             gradient_fade,
+             blur,

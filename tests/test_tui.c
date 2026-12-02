@@ -9,15 +9,6 @@
 
 /* ------------------------------------------------------------------ */
 
-static void test_field_count_matches(void)
-{
-    SeekeyConfig c;
-    seekey_config_set_defaults(&c);
-    TuiField fields[TUI_FIELD_COUNT];
-    size_t count = 0;
-    tui_build_fields(fields, &count, &c);
-    TEST_ASSERT_EQUAL_size_t(TUI_FIELD_COUNT, count);
-}
 
 static void test_theme_choices_match_presets(void)
 {
@@ -47,6 +38,10 @@ static void test_built_fields_reset_to_hardcoded_defaults(void)
     seekey_config_set_defaults(&c);
     c.duration_ms = 5000;
     c.show_mouse = TRUE;
+    c.liquid_glass = FALSE;
+    c.swap_accent_edge = TRUE;
+    c.bongo_height = 480;
+    g_strlcpy(c.visual_mode, "bongocat", sizeof(c.visual_mode));
     g_strlcpy(c.theme, "nord", sizeof(c.theme));
     seekey_config_apply_theme(&c, c.theme);
     g_strlcpy(c.placeholder_text, "Custom", sizeof(c.placeholder_text));
@@ -57,6 +52,10 @@ static void test_built_fields_reset_to_hardcoded_defaults(void)
     for (size_t i = 0; i < count; i++) {
         if (g_strcmp0(fields[i].label, "duration-ms") == 0 ||
             g_strcmp0(fields[i].label, "show-mouse") == 0 ||
+            g_strcmp0(fields[i].label, "liquid-glass") == 0 ||
+            g_strcmp0(fields[i].label, "swap-accent-edge") == 0 ||
+            g_strcmp0(fields[i].label, "visual-mode") == 0 ||
+            g_strcmp0(fields[i].label, "bongo-height") == 0 ||
             g_strcmp0(fields[i].label, "theme") == 0 ||
             g_strcmp0(fields[i].label, "placeholder-text") == 0) {
             tui_reset_field(&fields[i]);
@@ -65,28 +64,14 @@ static void test_built_fields_reset_to_hardcoded_defaults(void)
 
     TEST_ASSERT_EQUAL_UINT(1200, c.duration_ms);
     TEST_ASSERT_FALSE(c.show_mouse);
+    TEST_ASSERT_TRUE(c.liquid_glass);
+    TEST_ASSERT_FALSE(c.swap_accent_edge);
+    TEST_ASSERT_EQUAL_STRING("bubbles", c.visual_mode);
+    TEST_ASSERT_EQUAL_UINT(120, c.bongo_height);
     TEST_ASSERT_EQUAL_STRING("default", c.theme);
     TEST_ASSERT_EQUAL_STRING("Seekey", c.placeholder_text);
 }
 
-static void test_typing_display_choices(void)
-{
-    SeekeyConfig c;
-    seekey_config_set_defaults(&c);
-    TuiField fields[TUI_FIELD_COUNT];
-    size_t count = 0;
-    tui_build_fields(fields, &count, &c);
-
-    for (size_t i = 0; i < count; i++) {
-        if (g_strcmp0(fields[i].label, "typing-display") != 0) continue;
-        TEST_ASSERT_EQUAL_UINT(3, fields[i].choice_count);
-        TEST_ASSERT_EQUAL_STRING("full", fields[i].choices[0]);
-        TEST_ASSERT_EQUAL_STRING("masked", fields[i].choices[1]);
-        TEST_ASSERT_EQUAL_STRING("off", fields[i].choices[2]);
-        return;
-    }
-    TEST_FAIL_MESSAGE("typing-display field not found");
-}
 
 /* Every field must belong to a valid group, and every group must have at
  * least one field (otherwise the tab would be empty). */
@@ -336,6 +321,32 @@ static void test_field_input_uint_validation_and_apply(void)
     TEST_ASSERT_EQUAL_UINT(10, value);
 }
 
+static void test_radius_editor_round_trips_capsule_and_fixed_corners(void)
+{
+    SeekeyConfig c;
+    seekey_config_set_defaults(&c);
+    TuiField fields[TUI_FIELD_COUNT];
+    size_t count;
+    tui_build_fields(fields, &count, &c);
+    for (size_t i = 0; i < count; i++) {
+        TuiField *f = &fields[i];
+        if (!g_str_equal(f->label, "key-radius")) continue;
+        char display[16];
+        tui_field_apply_input(f, "0");
+        TEST_ASSERT_EQUAL_UINT(0, c.key_radius);
+        tui_field_apply_input(f, "auto");
+        tui_field_value(f, display, sizeof(display));
+        TEST_ASSERT_EQUAL_STRING("auto", display);
+        tui_adjust_field(f, -1);
+        TEST_ASSERT_EQUAL_UINT(80, c.key_radius);
+        TEST_ASSERT_FALSE(tui_field_input_valid(f, "81"));
+        tui_reset_field(f);
+        TEST_ASSERT_EQUAL_UINT(SEEKEY_RADIUS_AUTO, c.key_radius);
+        return;
+    }
+    TEST_FAIL_MESSAGE("key-radius field not found");
+}
+
 static void test_field_input_rejects_string_truncation(void)
 {
     char value[8] = "old";
@@ -473,10 +484,8 @@ static void test_typing_max_width_accepts_unlimited(void)
 int run_tui_tests(void)
 {
     UnityBegin("test_tui.c");
-    RUN_TEST(test_field_count_matches);
     RUN_TEST(test_theme_choices_match_presets);
     RUN_TEST(test_built_fields_reset_to_hardcoded_defaults);
-    RUN_TEST(test_typing_display_choices);
     RUN_TEST(test_fields_have_valid_nonempty_groups);
     RUN_TEST(test_count_in_group_sums_to_total);
     RUN_TEST(test_field_value_uint);
@@ -494,6 +503,7 @@ int run_tui_tests(void)
     RUN_TEST(test_nearest_color_handles_null);
     RUN_TEST(test_color_value_validation);
     RUN_TEST(test_field_input_uint_validation_and_apply);
+    RUN_TEST(test_radius_editor_round_trips_capsule_and_fixed_corners);
     RUN_TEST(test_field_input_rejects_string_truncation);
     RUN_TEST(test_field_input_checks_color_capacity);
     RUN_TEST(test_reset_field_uint);

@@ -2,6 +2,7 @@
 
 #include "config.h"
 #include "preview_session.h"
+#include "privacy_settings.h"
 #include "tui.h"
 #include "window_state.h"
 
@@ -385,6 +386,37 @@ static gboolean fuzzel_menu_probe(char **fuzzel_out, gboolean *only_match_out)
 /* Returns TRUE when the menu is done (overlay started or user quit). */
 static gboolean page_root(FuzzelMenu *m, const char *fuzzel);
 
+/* Save-and-quit must show the confirmation (or lack of one) before the
+ * launcher closes; a desktop entry has no visible terminal for stderr. */
+static void page_notice(FuzzelMenu *m, const char *fuzzel, const char *notice)
+{
+    GError *error = NULL;
+    char *argv[] = {(char *)fuzzel, "--dmenu", "--width=80", "--prompt",
+                    _("Result > "), NULL};
+    if (fuzzel_run(argv, notice, NULL, &error) == FUZZEL_ERROR)
+        menu_fail(m, error);
+}
+
+static gboolean page_save(FuzzelMenu *m, const char *fuzzel)
+{
+    g_autofree char *notice = NULL;
+    gboolean saved = seekey_editor_save(m->config, NULL, &notice);
+    if (saved) m->dirty = FALSE;
+    page_notice(m, fuzzel, notice);
+    return saved && !m->failed;
+}
+
+static gboolean page_start(FuzzelMenu *m, const char *fuzzel)
+{
+    stop_preview(m);
+    g_autoptr(GError) error = NULL;
+    if (seekey_editor_start_overlay(m->config, &error)) return TRUE;
+    page_notice(m, fuzzel, error->message);
+    m->overlay_running = seekey_menu_overlay_running();
+    if (!m->overlay_running && !m->failed) start_preview(m);
+    return FALSE;
+}
+
 static gboolean page_quit_confirm(FuzzelMenu *m, const char *fuzzel)
 {
     for (;;) {
@@ -424,7 +456,7 @@ static gboolean page_quit_confirm(FuzzelMenu *m, const char *fuzzel)
         if (type == ENTRY_BACK) {
             return FALSE;
         }
-        if (type == ENTRY_QUIT && save_first && !seekey_menu_save(m->config)) {
+        if (type == ENTRY_QUIT && save_first && !page_save(m, fuzzel)) {
             continue; /* save failed: ask again */
         }
         return TRUE;
@@ -746,12 +778,7 @@ static gboolean page_first_run(FuzzelMenu *m, const char *fuzzel)
             if (bool_value) {
                 return FALSE; /* continue into the regular menu */
             }
-            stop_preview(m);
-            if (seekey_menu_launch_overlay(m->config)) {
-                return TRUE;
-            }
-            start_preview(m);
-            return FALSE;
+            return page_start(m, fuzzel);
         }
     }
 }
@@ -769,7 +796,7 @@ static gboolean page_root(FuzzelMenu *m, const char *fuzzel)
         } else {
             char *label =
                 m->dirty ? g_strdup_printf("%s (%s)", _("Start key overlay"),
-                                           _("Save first"))
+                                           _("Save all settings first (including overrides)"))
                          : g_strdup(_("Start key overlay"));
             menu_entry_add_take(entries, ENTRY_START, label);
         }
@@ -831,15 +858,8 @@ static gboolean page_root(FuzzelMenu *m, const char *fuzzel)
 
         switch (type) {
         case ENTRY_START:
-            if (m->dirty && !seekey_menu_save(m->config)) {
-                break;
-            }
-            stop_preview(m);
-            if (seekey_menu_launch_overlay(m->config)) {
-                m->overlay_running = TRUE;
+            if ((!m->dirty || page_save(m, fuzzel)) && page_start(m, fuzzel))
                 return TRUE;
-            }
-            start_preview(m);
             break;
         case ENTRY_STOP:
             if (seekey_menu_stop_overlay(&error)) {
@@ -864,9 +884,7 @@ static gboolean page_root(FuzzelMenu *m, const char *fuzzel)
             page_desktop(m, fuzzel);
             break;
         case ENTRY_SAVE:
-            if (seekey_menu_save(m->config)) {
-                m->dirty = FALSE;
-            }
+            page_save(m, fuzzel);
             break;
         case ENTRY_RELOAD:
             if (seekey_config_reload(m->config, &error)) {

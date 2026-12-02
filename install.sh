@@ -3,10 +3,10 @@
 #
 # What it does:
 #   1. Detect the distro and ensure build dependencies (gtk4, libevdev, libinput,
-#      ncursesw, json-glib, gettext, pkg-config, gcc, make) are installed.
+#      ncursesw, json-glib, GLib tools, gettext, pkg-config, gcc, make) are installed.
 #   2. Build seekey with `make`.
 #   3. Install the binary to ~/.local/bin (or /usr/local/bin with --system).
-#   4. Install the example config and desktop application entry.
+#   4. Install the example config, desktop entry, and artwork license.
 #   5. Install a udev rule that grants the active local session access to
 #      /dev/input/event*; persistent `input` group access is opt-in fallback.
 #
@@ -142,42 +142,45 @@ PM_INSTALL_DEPS_ARGS=()
 case "$PM" in
     pacman)
         PM_INSTALL_DEPS_ARGS=(pacman -S --needed --noconfirm
-                              gtk4 libevdev libinput ncurses json-glib
+                              gtk4 glib2 wayland libevdev libinput systemd-libs ncurses json-glib
                               gettext pkgconf gcc make)
         ;;
     dnf)
         PM_INSTALL_DEPS_ARGS=(dnf install -y
-                              gtk4-devel libevdev-devel libinput-devel ncurses-devel
+                              gtk4-devel glib2-devel wayland-devel libevdev-devel libinput-devel systemd-devel ncurses-devel
                               json-glib-devel pkgconf-pkg-config
                               gettext gcc make gtk4-layer-shell-devel)
         ;;
     apt)
         PM_INSTALL_DEPS_ARGS=(apt install -y
-                              libgtk-4-dev libevdev-dev libinput-dev libncurses-dev
+                              libgtk-4-dev libglib2.0-dev-bin libwayland-dev libevdev-dev libinput-dev libudev-dev libncurses-dev
                               libjson-glib-dev gettext pkg-config build-essential)
         ;;
     zypper)
         PM_INSTALL_DEPS_ARGS=(zypper install -y
-                              gtk4-devel libevdev-devel libinput-devel ncurses-devel
+                              gtk4-devel glib2-devel wayland-devel libevdev-devel libinput-devel libudev-devel ncurses-devel
                               json-glib-devel gettext-tools pkg-config gcc make)
         ;;
     apk)
-        PM_INSTALL_DEPS_ARGS=(apk add gtk4-dev libevdev-dev libinput-dev
+        PM_INSTALL_DEPS_ARGS=(apk add gtk4.0-dev glib-dev wayland-dev libevdev-dev libinput-dev eudev-dev
                               ncurses-dev json-glib-dev pkgconf
                               gettext gcc make musl-dev)
         ;;
     xbps-install)
         PM_INSTALL_DEPS_ARGS=(xbps-install -y
-                              gtk4-devel libevdev-devel libinput-devel ncurses-devel
+                              gtk4-devel glib-devel wayland-devel libevdev-devel libinput-devel libudev-devel ncurses-devel
                               json-glib-devel gettext pkg-config gcc make)
         ;;
     *)
         warn "Unknown package manager. Please install these manually:"
         warn "  - gtk4 (development files)"
+        warn "  - Wayland client development files and wayland-scanner"
         warn "  - libevdev (development files)"
         warn "  - libinput >= 1.19 (development files)"
+        warn "  - libudev (development files); systemd-logind or elogind for live capture"
         warn "  - ncursesw (development files)"
         warn "  - json-glib (development files)"
+        warn "  - GLib development tools (glib-compile-resources)"
         warn "  - gettext, pkg-config, gcc, make"
         ;;
 esac
@@ -186,10 +189,10 @@ esac
 
 check_build_deps() {
     local missing=()
-    for tool in pkg-config make gcc xgettext msgmerge msgfmt; do
+    for tool in pkg-config make gcc xgettext msgmerge msgfmt glib-compile-resources wayland-scanner; do
         command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
     done
-    local common_deps=(gtk4 libevdev 'libinput >= 1.19' ncursesw json-glib-1.0)
+    local common_deps=(gtk4 wayland-client libevdev 'libinput >= 1.19' libudev ncursesw json-glib-1.0)
     if [[ "$PM" == "dnf" ]]; then
         common_deps+=(gtk4-layer-shell-0)
     fi
@@ -271,6 +274,8 @@ do_uninstall() {
     run "${INSTALL_CMD[@]}" rm -f "${BINDIR}/seekey"
     run "${INSTALL_CMD[@]}" rm -rf "${DATADIR}"
     run "${INSTALL_CMD[@]}" rm -f "${APPLICATIONSDIR}/dev.seekey.desktop"
+    run "${INSTALL_CMD[@]}" rm -f \
+        "${PREFIX}/share/licenses/seekey/bongocat-LICENSE-MIT"
     local mo
     for mo in "${LOCALEDIR}"/*/LC_MESSAGES/seekey.mo; do
         [[ -f "${mo}" ]] || continue
@@ -410,6 +415,9 @@ install_files() {
         run "${INSTALL_CMD[@]}" install -Dm644 data/dev.seekey.desktop \
             "${APPLICATIONSDIR}/dev.seekey.desktop"
     fi
+
+    run "${INSTALL_CMD[@]}" install -Dm644 data/bongocat/LICENSE-MIT \
+        "${PREFIX}/share/licenses/seekey/bongocat-LICENSE-MIT"
 
     local mo lang
     for mo in locale/*/LC_MESSAGES/seekey.mo; do

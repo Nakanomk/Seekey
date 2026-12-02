@@ -1,0 +1,34 @@
+{
+  "repository": "https://github.com/vladelaina/BongoCat",
+  "commit": "29ccda67802e6b6727acae0bdf42f50277f9aade",
+  "license": "MIT",
+  "license_path": "resources/assets/LICENSE-MIT",
+  "copyright": "Copyright (c) 2026 vladelaina",
+  "files": {
+    "texture_00.png": {
+      "path": "resources/assets/models/keyboard/demomodel2.1024/texture_00.png",
+      "sha256": "0a17e9c74b0269e0d8c4291da03825fe81d20c09da520537127140fbd0900400"
+    },
+    "UpArrow.png": {
+      "path": "resources/assets/models/keyboard/resources/right-keys/UpArrow.png",
+      "sha256": "66cd5af59807d8ab6aa13a5d6d9c8696264ee25466dccb74c742f61c6d108e37"
+    },
+    "KeyA.png": {
+      "path": "resources/assets/models/keyboard/resources/left-keys/KeyA.png",
+      "sha256": "b9f6c1928163f3f272c08762fe429f85b0633db940901f2c3e572c01d7084d66"
+    }
+  },
+  "geometry": {
+    "canvas": [1200, 800],
+    "left_down_source_crop": [117, 148, 214, 253],
+    "right_down_source_crop": [380, 181, 498, 291],
+    "left_source_shoulder_and_tip": [[150, 151], [205, 174], [140, 251]],
+    "right_source_shoulder_and_tip": [[395, 184], [474, 198], [476, 285]],
+    "left_canvas_shoulder": [[283, 239], [367, 270]],
+    "right_canvas_shoulder": [[768, 347], [852, 362]],
+    "tip_target": "[cap.x + cap.width / 2, cap.y + cap.height * 0.38]; cropped-sprite tip coordinates are [23, 103] and [96, 104]",
+    "layout": "Standard 104-key ANSI positions plus a distinct extra ISO cap between shortened left Shift and Z; Linux KEY_COMPOSE labels the Menu cap. Fixed US legends do not follow the active input language."
+  },
+  "adaptation": "Offline 1200x800 keyboard-cat composition, not a Live2D capture. Original body, face and raised paw textures are cropped from texture_00.png. Genuine down paws are the connected monochrome components of UpArrow.png (screen-left) and KeyA.png (screen-right), preserving their alpha and excluding cyan upstream key highlights and detached labels. Cropped down sprites use per-key affine transforms: two original shoulder landmarks attach to fixed points on the body and the visible fingertip contacts the upper portion of its own cap, leaving the legend below visible. A newly drawn conventional front-facing keyboard depicts all 104 standard keys plus the extra ISO KEY_102ND cap; no upstream keyboard background is used. Each cap has a matching cyan highlight in a transparent atlas. Legends are rasterized offline with Pillow's default font, with no runtime font dependency. The same generator emits src/bongo_layout.h and src/bongo_layout.c from the cap geometry and exports 105 unique Linux codes with one-based lookup indexes. Runtime draws base, held-key highlight rectangles, then cropped up or transformed down sprites. Retained upstream artwork remains under the included MIT license; no upstream application code or Live2D assets/runtime are imported.",
+  "regenerate": "python3 data/bongocat/render_frames.py (maintainers only; requires Pillow, no network)"
+}

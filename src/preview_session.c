@@ -93,6 +93,10 @@ gboolean seekey_preview_config_equal(const SeekeyConfig *a,
         !SAME_SCALAR(merge_repeats) ||
         !SAME_SCALAR(merge_modifiers) ||
         !SAME_SCALAR(show_mouse) ||
+        !SAME_SCALAR(liquid_glass) ||
+        !SAME_SCALAR(swap_accent_edge) ||
+        !gdk_rgba_equal(&a->glass_wash, &b->glass_wash) ||
+        !SAME_SCALAR(glass_dark) ||
         !SAME_SCALAR(duration_ms) ||
         !SAME_SCALAR(typing_idle_ms) ||
         !SAME_SCALAR(fade_ms) ||
@@ -103,6 +107,7 @@ gboolean seekey_preview_config_equal(const SeekeyConfig *a,
         !SAME_SCALAR(window_height) ||
         !SAME_SCALAR(box_spacing) ||
         !SAME_SCALAR(overlay_padding) ||
+        !SAME_SCALAR(bongo_height) ||
         !SAME_SCALAR(key_min_width) ||
         !SAME_SCALAR(key_padding_x) ||
         !SAME_SCALAR(key_padding_y) ||
@@ -115,6 +120,7 @@ gboolean seekey_preview_config_equal(const SeekeyConfig *a,
         !SAME_STRING(disappear) ||
         !SAME_STRING(layer_shell) ||
         !SAME_STRING(typing_display) ||
+        !SAME_STRING(visual_mode) ||
         !SAME_STRING(theme) ||
         !SAME_STRING(key_font_family) ||
         !SAME_STRING(foreground) ||

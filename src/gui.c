@@ -2,6 +2,7 @@
 
 #include "config.h"
 #include "preview_session.h"
+#include "privacy_settings.h"
 #include "tui.h"
 #include "window_state.h"
 
@@ -78,6 +79,7 @@ typedef struct {
     GtkWidget *list;
     GtkWidget *counter;
     GtkWidget *input_value;
+    GtkWidget *notice;
     GPtrArray *actions;
     GPtrArray *font_names;
     SeekeyConfig *config;
@@ -91,6 +93,7 @@ typedef struct {
     gboolean overlay_running;
     gboolean syncing;
     gboolean dirty;
+    gboolean starting;
     SeekeyPreviewSession *preview;
     guint preview_sync_id;
 } MenuState;
@@ -490,77 +493,58 @@ static void on_search_changed(GtkEditable *editable, gpointer user_data)
         menu_filter(state);
 }
 
+static void menu_notice(MenuState *state, const char *text)
+{
+    gtk_label_set_text(GTK_LABEL(state->notice), text);
+    gtk_widget_set_visible(state->notice, TRUE);
+}
+
 static gboolean menu_save(MenuState *state)
 {
-    if (!seekey_menu_save(state->config)) {
-        return FALSE;
-    }
-    state->dirty = FALSE;
-    return TRUE;
+    g_autofree char *notice = NULL;
+    gboolean saved = seekey_editor_save(state->config, NULL, &notice);
+    menu_notice(state, notice);
+    if (saved) state->dirty = FALSE;
+    return saved;
 }
 
-gboolean seekey_menu_save(SeekeyConfig *config)
+static void launch_worker(GTask *task, gpointer source, gpointer config,
+                          GCancellable *cancellable)
 {
-    if (config->config_path[0] == '\0') {
-        char *path = seekey_default_save_path();
-        if (strlen(path) >= sizeof(config->config_path)) {
-            g_printerr("seekey: default config path is too long\n");
-            g_free(path);
-            return FALSE;
-        }
-        g_strlcpy(config->config_path, path, sizeof(config->config_path));
-        g_free(path);
-    }
     GError *error = NULL;
-    if (!seekey_config_save(config, &error)) {
-        g_printerr("seekey: %s\n", error->message);
-        g_clear_error(&error);
-        return FALSE;
-    }
-    return TRUE;
+    if (seekey_editor_start_overlay(config, &error))
+        g_task_return_boolean(task, TRUE);
+    else
+        g_task_return_error(task, error);
 }
 
-static gboolean menu_launch_overlay(MenuState *state)
+static void launch_finished(GObject *source, GAsyncResult *result, gpointer data)
 {
-    return seekey_menu_launch_overlay(state->config);
+    MenuState *state = data;
+    g_autoptr(GError) error = NULL;
+    state->starting = FALSE;
+    if (g_task_propagate_boolean(G_TASK(result), &error)) {
+        g_application_quit(G_APPLICATION(state->app));
+    } else if (state->window) {
+        gtk_widget_set_sensitive(state->window, TRUE);
+        menu_notice(state, error->message);
+        state->overlay_running = seekey_menu_overlay_running();
+        if (!state->overlay_running) menu_start_preview(state);
+        menu_show_root(state);
+    }
+    g_application_release(G_APPLICATION(state->app));
 }
 
-gboolean seekey_menu_launch_overlay(const SeekeyConfig *config)
+static void menu_launch_overlay(MenuState *state)
 {
-    char *executable = g_file_read_link("/proc/self/exe", NULL);
-    if (executable == NULL) executable = g_find_program_in_path("seekey");
-    if (executable == NULL) executable = g_strdup("seekey");
-    const char *argv[6] = {executable, NULL, NULL, NULL, NULL, NULL};
-    guint next = 1;
-    if (config->config_path[0] != '\0') {
-        argv[next++] = "--config";
-        argv[next++] = config->config_path;
-    }
-    if (config->matugen_path[0] != '\0') {
-        argv[next++] = "--matugen";
-        argv[next++] = config->matugen_path;
-    }
-    GError *error = NULL;
-    gboolean ok = g_spawn_async(NULL, (char **)argv, NULL,
-                                G_SPAWN_SEARCH_PATH, NULL, NULL, NULL,
-                                &error);
-    if (!ok) {
-        g_printerr("seekey: %s\n", error->message);
-        g_clear_error(&error);
-    }
-    g_free(executable);
-    return ok;
-}
-
-static GApplication *menu_overlay_proxy(GError **error)
-{
-    GApplication *proxy = g_application_new("dev.seekey",
-                                             G_APPLICATION_DEFAULT_FLAGS);
-    if (!g_application_register(proxy, NULL, error)) {
-        g_object_unref(proxy);
-        return NULL;
-    }
-    return proxy;
+    state->starting = TRUE;
+    menu_stop_preview(state);
+    gtk_widget_set_sensitive(state->window, FALSE);
+    menu_notice(state, _("Waiting for overlay confirmation…"));
+    g_application_hold(G_APPLICATION(state->app));
+    g_autoptr(GTask) task = g_task_new(NULL, NULL, launch_finished, state);
+    g_task_set_task_data(task, state->config, NULL);
+    g_task_run_in_thread(task, launch_worker);
 }
 
 static gboolean menu_overlay_is_running(void)
@@ -589,25 +573,7 @@ static gboolean menu_stop_overlay(GError **error)
 
 gboolean seekey_menu_stop_overlay(GError **error)
 {
-    GApplication *proxy = menu_overlay_proxy(error);
-    if (proxy == NULL) return FALSE;
-
-    if (!g_application_get_is_remote(proxy)) {
-        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND,
-                            "key overlay is not running");
-        g_object_unref(proxy);
-        return FALSE;
-    }
-    if (!g_action_group_has_action(G_ACTION_GROUP(proxy), "quit-overlay")) {
-        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
-                            "running key overlay does not support remote stop");
-        g_object_unref(proxy);
-        return FALSE;
-    }
-
-    g_action_group_activate_action(G_ACTION_GROUP(proxy), "quit-overlay",
-                                   NULL);
-    g_object_unref(proxy);
+    if (!seekey_editor_request_stop(error)) return FALSE;
 
     gint64 deadline = g_get_monotonic_time() + 2 * G_TIME_SPAN_SECOND;
     while (g_get_monotonic_time() < deadline) {
@@ -675,7 +641,7 @@ static void menu_show_root(MenuState *state)
         menu_add_action(state, MENU_ACTION_STOP, _("Stop key overlay"), NULL);
     } else {
         menu_add_action(state, MENU_ACTION_START, _("Start key overlay"),
-                        state->dirty ? _("Save first") : NULL);
+                        state->dirty ? _("Save all settings first (including overrides)") : NULL);
     }
     gboolean matugen_available = seekey_menu_matugen_available(state->config);
     GtkWidget *matugen_row = menu_add_action(
@@ -941,14 +907,7 @@ static void menu_activate_action(MenuState *state, MenuAction *action)
         menu_go_back(state);
         break;
     case MENU_ACTION_START:
-        if (!state->dirty || menu_save(state)) {
-            menu_stop_preview(state);
-            if (menu_launch_overlay(state)) {
-                g_application_quit(G_APPLICATION(state->app));
-            } else {
-                menu_start_preview(state);
-            }
-        }
+        if (!state->dirty || menu_save(state)) menu_launch_overlay(state);
         break;
     case MENU_ACTION_STOP: {
         GError *error = NULL;
@@ -1010,13 +969,8 @@ static void menu_activate_action(MenuState *state, MenuAction *action)
         if (state->page == MENU_PAGE_FIRST_RUN) {
             if (action->bool_value)
                 menu_show_root(state);
-            else {
-                menu_stop_preview(state);
-                if (menu_launch_overlay(state))
-                    g_application_quit(G_APPLICATION(state->app));
-                else
-                    menu_start_preview(state);
-            }
+            else
+                menu_launch_overlay(state);
         } else {
             menu_show_root(state);
         }
@@ -1073,6 +1027,7 @@ static gboolean on_key_pressed(GtkEventControllerKey *controller,
                                GdkModifierType modifiers, gpointer user_data)
 {
     MenuState *state = user_data;
+    if (state->starting) return TRUE;
     if (keyval == GDK_KEY_Escape) {
         menu_go_back(state);
         return TRUE;
@@ -1184,6 +1139,11 @@ static void menu_activate(GtkApplication *app, gpointer user_data)
     gtk_box_append(GTK_BOX(prompt_row), state->search);
     gtk_box_append(GTK_BOX(prompt_row), state->counter);
     gtk_box_append(GTK_BOX(frame), prompt_row);
+    state->notice = gtk_label_new(NULL);
+    gtk_label_set_xalign(GTK_LABEL(state->notice), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(state->notice), TRUE);
+    gtk_widget_set_visible(state->notice, FALSE);
+    gtk_box_append(GTK_BOX(frame), state->notice);
 
     GtkWidget *scroll = gtk_scrolled_window_new();
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll),

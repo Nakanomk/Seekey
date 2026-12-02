@@ -26,7 +26,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
             build-essential clang-tools dbus-x11 desktop-file-utils gettext \
-            libevdev-dev libgtk-4-dev libinput-dev libjson-glib-dev libncurses-dev pkg-config xauth xvfb
+            libevdev-dev libglib2.0-dev-bin libgtk-4-dev libinput-dev libjson-glib-dev \
+            libncurses-dev libudev-dev pkg-config xauth xvfb
 
       - name: Build
         run: make -B all

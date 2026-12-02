@@ -50,6 +50,11 @@ gboolean seekey_config_load(SeekeyConfig *config, GError **error);
  * falls back to the active static theme when unavailable. */
 gboolean seekey_config_resolve_matugen(SeekeyConfig *config, GError **error);
 
+/* Update the already-resolved color roles from a new palette, keeping literal
+ * overrides. A failed read leaves the running colors unchanged. */
+gboolean seekey_config_refresh_palette(SeekeyConfig *config, const char *path,
+                                       GError **error);
+
 /* Reset to hard-coded defaults and reload the current config file while
  * preserving the configuration-file and runtime Matugen paths. On failure,
  * `config` remains unchanged. */

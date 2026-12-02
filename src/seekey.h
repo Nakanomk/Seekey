@@ -20,6 +20,8 @@ enum {
     SEEKEY_MOD_SHIFT = 1ULL << 1,
     SEEKEY_MOD_ALT   = 1ULL << 2,
     SEEKEY_MOD_SUPER = 1ULL << 3,
+    SEEKEY_MOD_ALTGR = 1ULL << 4,
+    SEEKEY_MOD_FN    = 1ULL << 5,
 };
 
 /* Pseudo key-codes for scroll events — safely above KEY_MAX. */
@@ -32,6 +34,8 @@ enum {
 
 #define SEEKEY_MAX_ICON_OVERRIDES 64
 #define SEEKEY_THEME_COLOR_COUNT 7
+/* One step past the largest explicit flat radius (0..80). Not an INI number. */
+#define SEEKEY_RADIUS_AUTO 81u
 
 typedef struct {
     char name[32];
@@ -50,9 +54,12 @@ typedef struct {
     gboolean print_config;
     gboolean validate_config;
     gboolean xdg_config;
+    gboolean explicit_config; /* Runtime only: distinguish --config from discovery. */
     gboolean merge_repeats;
     gboolean merge_modifiers;
     gboolean show_mouse;
+    gboolean liquid_glass;
+    gboolean swap_accent_edge;
     guint duration_ms;
     guint typing_idle_ms;
     guint fade_ms;
@@ -63,6 +70,7 @@ typedef struct {
     guint window_height;
     guint box_spacing;
     guint overlay_padding;
+    guint bongo_height;
     guint key_min_width;
     guint key_padding_x;
     guint key_padding_y;
@@ -75,6 +83,7 @@ typedef struct {
     char disappear[16];
     char layer_shell[16];
     char typing_display[16];
+    char visual_mode[16];
     char theme[32];
     char key_font_family[128];
     char foreground[64];
@@ -87,6 +96,9 @@ typedef struct {
     char placeholder_border_color[64];
     char config_path[512];
     char matugen_path[512];
+    /* Optional Matugen surface roles for the original optical wash, never serialized. */
+    GdkRGBA glass_wash;
+    gboolean glass_dark;
     /* Runtime-only source tracking. This keeps dynamic Matugen references
      * intact when colors.json changes while an editor is open. */
     char matugen_raw_values[SEEKEY_THEME_COLOR_COUNT][128];
@@ -105,14 +117,26 @@ typedef struct {
     char combo[256];
     guint64 modifier_mask;
     gboolean is_mouse;
+    guint occurrences;
+    gboolean private_typing;  /* No physical code, name or combo is retained. */
+    gboolean reset_display;   /* Device authorization lost; discard all prior output. */
 } KeyEventMessage;
 
 typedef void (*SeekeyKeyCallback)(const KeyEventMessage *event, gpointer user_data);
+typedef enum {
+    SEEKEY_KEY_STATE_PRESS,
+    SEEKEY_KEY_STATE_RELEASE,
+    SEEKEY_KEY_STATE_RESET,
+} SeekeyKeyStateChange;
+typedef void (*SeekeyKeyStateCallback)(SeekeyKeyStateChange change, guint code,
+                                       gpointer user_data);
 
 typedef struct SeekeyInput SeekeyInput;
 
 SeekeyInput *seekey_input_new(const SeekeyConfig *config,
+                              const char *seat,
                               SeekeyKeyCallback callback,
+                              SeekeyKeyStateCallback key_state_callback,
                               gpointer user_data,
                               GError **error);
 gboolean seekey_input_has_keyboard(const SeekeyInput *input);
@@ -121,13 +145,15 @@ void seekey_input_stop(SeekeyInput *input);
 void seekey_input_free(SeekeyInput *input);
 
 const char *seekey_key_name(guint code);
+gboolean seekey_key_is_laptop_action(guint code);
 const char *seekey_key_text(guint code, gboolean shifted, gboolean caps_lock);
 const char *seekey_typing_display_text(const SeekeyConfig *config,
                                        const char *typed);
+gboolean seekey_key_is_private_typing(const SeekeyConfig *config,
+                                     guint code, guint modifier_mask);
 const char *seekey_key_icon(guint code, const SeekeyConfig *config);
 const char *seekey_mouse_button_name(guint code);
 gboolean seekey_is_modifier(guint code);
-int seekey_modifier_order(guint code);
 
 gboolean seekey_layer_shell_try_init(GtkWindow *window,
                                      const SeekeyConfig *config,

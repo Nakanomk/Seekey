@@ -19,6 +19,8 @@ pkgbase = seekey-git
 	depends = libinput>=1.19
 	depends = ncurses
 	depends = pango
+	depends = systemd-libs
+	depends = wayland
 	optdepends = fuzzel: native settings menu for --config-gui (a built-in GTK menu is used without it)
 	provides = seekey
 	conflicts = seekey

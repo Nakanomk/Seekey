@@ -18,6 +18,8 @@ depends=(
   'libinput>=1.19'
   'ncurses'
   'pango'
+  'systemd-libs'
+  'wayland'
 )
 makedepends=(
   'gettext'

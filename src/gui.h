@@ -26,9 +26,6 @@ gboolean seekey_fuzzel_menu_run(SeekeyConfig *config,
 /* Whether a valid matugen colors.json can be loaded. */
 gboolean seekey_menu_matugen_available(const SeekeyConfig *config);
 
-/* Spawn a detached overlay process using the current config paths. */
-gboolean seekey_menu_launch_overlay(const SeekeyConfig *config);
-
 /* Ask the running overlay (dev.seekey) to quit and wait for it. */
 gboolean seekey_menu_stop_overlay(GError **error);
 
@@ -38,9 +35,5 @@ gboolean seekey_menu_overlay_running(void);
 
 /* Persist the desktop-entry launch preference. */
 void seekey_menu_save_desktop_preference(gboolean show_menu);
-
-/* Save `config`, defaulting the path to <cwd>/seekey.ini. Prints errors. */
-gboolean seekey_menu_save(SeekeyConfig *config);
-
 
 #endif

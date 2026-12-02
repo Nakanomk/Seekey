@@ -1,6 +1,9 @@
 #include "seekey.h"
 
 #include <dlfcn.h>
+#ifdef GDK_WINDOWING_WAYLAND
+#include <gdk/wayland/gdkwayland.h>
+#endif
 
 typedef enum {
     GTK_LAYER_SHELL_LAYER_BACKGROUND = 0,
@@ -45,8 +48,19 @@ typedef struct {
     IsSupportedFn is_supported;
 } LayerShellApi;
 
-static gboolean load_layer_shell_api(LayerShellApi *api, GError **error)
+static gboolean load_layer_shell_api(GtkWindow *window, LayerShellApi *api, GError **error)
 {
+    /* Even gtk_layer_is_supported() can require a Wayland display. */
+#ifdef GDK_WINDOWING_WAYLAND
+    gboolean wayland = GDK_IS_WAYLAND_DISPLAY(gtk_widget_get_display(GTK_WIDGET(window)));
+#else
+    gboolean wayland = FALSE;
+#endif
+    if (!wayland) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
+                            "layer-shell requires a Wayland display");
+        return FALSE;
+    }
     memset(api, 0, sizeof(*api));
     api->handle = dlopen("libgtk4-layer-shell.so.0", RTLD_NOW | RTLD_LOCAL);
     if (api->handle == NULL) {
@@ -110,7 +124,7 @@ gboolean seekey_layer_shell_try_init(GtkWindow *window,
     }
 
     LayerShellApi api;
-    if (!load_layer_shell_api(&api, error)) {
+    if (!load_layer_shell_api(window, &api, error)) {
         return FALSE;
     }
 
@@ -143,6 +157,8 @@ gboolean seekey_layer_shell_try_init(GtkWindow *window,
     } else {
         api.set_anchor(window, GTK_LAYER_SHELL_EDGE_LEFT, TRUE);
         api.set_anchor(window, GTK_LAYER_SHELL_EDGE_RIGHT, TRUE);
+        /* Fixed-size GTK windows reject the compositor's full-width configure. */
+        gtk_window_set_resizable(window, TRUE);
     }
     if (api.set_exclusive_zone != NULL) {
         api.set_exclusive_zone(window, 0);
@@ -165,7 +181,7 @@ gboolean seekey_layer_shell_try_init(GtkWindow *window,
 gboolean seekey_layer_shell_try_init_menu(GtkWindow *window, GError **error)
 {
     LayerShellApi api;
-    if (!load_layer_shell_api(&api, error)) return FALSE;
+    if (!load_layer_shell_api(window, &api, error)) return FALSE;
 
     api.init_for_window(window);
     if (api.set_namespace != NULL)

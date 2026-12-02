@@ -18,21 +18,21 @@ static const SeekeyThemePreset THEME_PRESETS[] = {
     {"light", "#1a1a2e", "alpha(#fafafa, 0.90)", "alpha(#cccccc, 0.40)",
      "0 7px 22px alpha(#000000, 0.12)", "alpha(#1a1a2e, 0.60)",
      "alpha(#e8e8e8, 0.70)", "alpha(#bbbbbb, 0.35)"},
-    {"nord", "#eceff4", "alpha(#5e81ac, 0.92)", "alpha(#88c0d0, 0.72)",
-     "0 7px 22px alpha(#000000, 0.38)", "alpha(#d8dee9, 0.70)",
-     "alpha(#5e81ac, 0.62)", "alpha(#88c0d0, 0.52)"},
-    {"dracula", "#f8f8f2", "alpha(#6272a4, 0.92)", "alpha(#bd93f9, 0.72)",
-     "0 7px 22px alpha(#000000, 0.38)", "alpha(#f8f8f2, 0.70)",
-     "alpha(#6272a4, 0.62)", "alpha(#bd93f9, 0.52)"},
-    {"catppuccin", "#f5e0dc", "alpha(#585b70, 0.94)", "alpha(#cba6f7, 0.72)",
-     "0 7px 22px alpha(#000000, 0.38)", "alpha(#cdd6f4, 0.72)",
-     "alpha(#585b70, 0.64)", "alpha(#cba6f7, 0.52)"},
-    {"monokai", "#f8f8f2", "alpha(#75715e, 0.94)", "alpha(#a6e22e, 0.72)",
-     "0 7px 22px alpha(#000000, 0.38)", "alpha(#f8f8f2, 0.72)",
-     "alpha(#75715e, 0.64)", "alpha(#a6e22e, 0.52)"},
-    {"matugen", "@matugen:on_surface", "@matugen:surface@0.86",
-     "@matugen:outline@0.45", "0 7px 22px alpha(#000000, 0.30)",
-     "@matugen:on_surface@0.74", "@matugen:surface@0.56",
+    {"nord", "#171d27", "alpha(#88c0d0, 0.94)", "alpha(#5e81ac, 0.84)",
+     "0 7px 22px alpha(#000000, 0.38)", "#171d27",
+     "alpha(#88c0d0, 0.86)", "alpha(#5e81ac, 0.72)"},
+    {"dracula", "#161220", "alpha(#bd93f9, 0.94)", "alpha(#6272a4, 0.84)",
+     "0 7px 22px alpha(#000000, 0.38)", "#161220",
+     "alpha(#bd93f9, 0.86)", "alpha(#6272a4, 0.72)"},
+    {"catppuccin", "#181825", "alpha(#cba6f7, 0.94)", "alpha(#7f849c, 0.84)",
+     "0 7px 22px alpha(#000000, 0.38)", "#181825",
+     "alpha(#cba6f7, 0.86)", "alpha(#7f849c, 0.72)"},
+    {"monokai", "#171910", "alpha(#a6e22e, 0.94)", "alpha(#75715e, 0.84)",
+     "0 7px 22px alpha(#000000, 0.38)", "#171910",
+     "alpha(#a6e22e, 0.86)", "alpha(#75715e, 0.72)"},
+    {"matugen", "@matugen:on_primary_container", "@matugen:primary_container@0.94",
+     "@matugen:outline@0.72", "0 7px 22px alpha(#000000, 0.30)",
+     "@matugen:on_primary_container", "@matugen:primary_container@0.86",
      "@matugen:outline_variant@0.65"},
 };
 
@@ -70,6 +70,7 @@ gboolean seekey_config_apply_theme(SeekeyConfig *config, const char *name) {
   if (p == NULL) {
     return FALSE;
   }
+  config->glass_wash.alpha = 0.f;
   memset(config->matugen_raw_values, 0,
          sizeof(config->matugen_raw_values));
   memset(config->matugen_resolved_values, 0,
@@ -97,6 +98,7 @@ void seekey_config_set_defaults(SeekeyConfig *config) {
   config->merge_repeats = TRUE;
   config->merge_modifiers = TRUE;
   config->show_mouse = FALSE;
+  config->liquid_glass = TRUE;
   config->duration_ms = 1200;
   config->typing_idle_ms = 650;
   config->fade_ms = 180;
@@ -107,10 +109,11 @@ void seekey_config_set_defaults(SeekeyConfig *config) {
   config->window_height = 160;
   config->box_spacing = 7;
   config->overlay_padding = 12;
+  config->bongo_height = 120;
   config->key_min_width = 0;
   config->key_padding_x = 14;
   config->key_padding_y = 8;
-  config->key_radius = 12;
+  config->key_radius = SEEKEY_RADIUS_AUTO;
   config->key_border_width = 1;
   config->key_font_px = 20;
   config->key_font_weight = 700;
@@ -120,6 +123,7 @@ void seekey_config_set_defaults(SeekeyConfig *config) {
   g_strlcpy(config->layer_shell, "auto", sizeof(config->layer_shell));
   g_strlcpy(config->typing_display, "full",
             sizeof(config->typing_display));
+  g_strlcpy(config->visual_mode, "bubbles", sizeof(config->visual_mode));
   g_strlcpy(config->theme, "default", sizeof(config->theme));
   g_strlcpy(config->key_font_family, "inherit",
             sizeof(config->key_font_family));
@@ -194,6 +198,30 @@ char *seekey_matugen_resolve_path(int argc, char **argv) {
              : NULL;
 }
 
+static const char *json_string(JsonNode *node) {
+  return node && JSON_NODE_HOLDS_VALUE(node) &&
+                 json_node_get_value_type(node) == G_TYPE_STRING
+             ? json_node_get_string(node) : NULL;
+}
+
+/* Matugen's selected branch is `default`. Use the declared mode for
+ * hand-exported palettes without that branch (Matugen defaults to dark). */
+static JsonNode *selected_scheme(JsonObject *object, const char *mode) {
+  JsonNode *value = json_object_get_member(object, "default");
+  return value && !JSON_NODE_HOLDS_NULL(value) ? value : json_object_get_member(object, mode);
+}
+
+static const char *matugen_color(JsonNode *node, const char *mode) {
+  if (node && JSON_NODE_HOLDS_OBJECT(node)) {
+    JsonObject *role = json_node_get_object(node);
+    JsonNode *selected = selected_scheme(role, mode);
+    node = selected ? selected : node;
+    if (JSON_NODE_HOLDS_OBJECT(node))
+      node = json_object_get_member(json_node_get_object(node), "color");
+  }
+  return json_string(node);
+}
+
 GHashTable *seekey_matugen_load(const char *path, GError **error) {
   if (path == NULL || path[0] == '\0') {
     g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
@@ -242,6 +270,17 @@ GHashTable *seekey_matugen_load(const char *path, GError **error) {
     return NULL;
   }
   JsonObject *colors_obj = json_node_get_object(colors_node);
+  const char *mode = json_string(json_object_get_member(root_obj, "mode"));
+  if (g_strcmp0(mode, "light") != 0 && g_strcmp0(mode, "dark") != 0) {
+    JsonNode *dark = json_object_get_member(root_obj, "is_dark_mode");
+    mode = dark && JSON_NODE_HOLDS_VALUE(dark) &&
+                   json_node_get_value_type(dark) == G_TYPE_BOOLEAN &&
+                   !json_node_get_boolean(dark) ? "light" : "dark";
+  }
+  /* Some exporters group roles under colors.default / colors.<mode>. */
+  JsonNode *scheme = selected_scheme(colors_obj, mode);
+  if (scheme && JSON_NODE_HOLDS_OBJECT(scheme))
+    colors_obj = json_node_get_object(scheme);
 
   GHashTable *table =
       g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
@@ -250,16 +289,20 @@ GHashTable *seekey_matugen_load(const char *path, GError **error) {
   JsonNode *value_node;
   json_object_iter_init(&iter, colors_obj);
   while (json_object_iter_next(&iter, &role, &value_node)) {
-    if (!JSON_NODE_HOLDS_VALUE(value_node) ||
-        json_node_get_value_type(value_node) != G_TYPE_STRING)
-      continue;
-    const char *hex = json_node_get_string(value_node);
-    if (hex == NULL)
+    const char *hex = matugen_color(value_node, mode);
+    GdkRGBA color;
+    if (hex == NULL || !gdk_rgba_parse(&color, hex))
       continue;
     g_hash_table_insert(table, g_strdup(role), g_strdup(hex));
   }
 
   g_object_unref(parser);
+  if (g_hash_table_size(table) == 0) {
+    g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                "matugen palette contains no usable colors: %s", path);
+    g_hash_table_unref(table);
+    return NULL;
+  }
   return table;
 }
 
@@ -302,7 +345,9 @@ char *seekey_matugen_resolve_value(const char *value, GHashTable *colors) {
       alpha > 1.0) {
     return g_strdup(hex);
   }
-  return g_strdup_printf("alpha(%s, %g)", hex, alpha);
+  char factor[G_ASCII_DTOSTR_BUF_SIZE];
+  return g_strdup_printf("alpha(%s, %s)", hex,
+                         g_ascii_formatd(factor, sizeof(factor), "%g", alpha));
 }
 
 static gboolean copy_path_option(const char *option, const char *value,
@@ -600,19 +645,34 @@ static gboolean seekey_config_load_impl(SeekeyConfig *config, GError **error) {
   keyfile_get_string_value(key_file, "general", "typing-display",
                            config->typing_display,
                            sizeof(config->typing_display), error);
+  keyfile_get_string_value(key_file, "general", "visual-mode",
+                           config->visual_mode, sizeof(config->visual_mode),
+                           error);
 
+  keyfile_get_boolean_value(key_file, "style", "liquid-glass",
+                            &config->liquid_glass, error);
+  keyfile_get_boolean_value(key_file, "style", "swap-accent-edge",
+                            &config->swap_accent_edge, error);
   keyfile_get_uint_range(key_file, "style", "spacing", 0, 80,
                          &config->box_spacing, error);
   keyfile_get_uint_range(key_file, "style", "overlay-padding", 0, 80,
                          &config->overlay_padding, error);
+  keyfile_get_uint_range(key_file, "style", "bongo-height", 48, 480,
+                         &config->bongo_height, error);
   keyfile_get_uint_range(key_file, "style", "key-min-width", 0, 300,
                          &config->key_min_width, error);
   keyfile_get_uint_range(key_file, "style", "key-padding-x", 0, 80,
                          &config->key_padding_x, error);
   keyfile_get_uint_range(key_file, "style", "key-padding-y", 0, 80,
                          &config->key_padding_y, error);
-  keyfile_get_uint_range(key_file, "style", "key-radius", 0, 80,
-                         &config->key_radius, error);
+  if (*error == NULL) {
+    g_autofree char *radius = g_key_file_get_value(key_file, "style", "key-radius", NULL);
+    if (g_strcmp0(radius, "auto") == 0) config->key_radius = SEEKEY_RADIUS_AUTO;
+    else if (radius && !parse_uint_arg("key-radius", radius, 0, SEEKEY_RADIUS_AUTO - 1,
+                                       &config->key_radius, NULL))
+      g_set_error(error, G_OPTION_ERROR, G_OPTION_ERROR_BAD_VALUE,
+                  "[style] key-radius must be auto or an integer from 0 to %u", SEEKEY_RADIUS_AUTO - 1);
+  }
   keyfile_get_uint_range(key_file, "style", "key-border-width", 0, 20,
                          &config->key_border_width, error);
   keyfile_get_uint_range(key_file, "style", "key-font-px", 8, 96,
@@ -716,6 +776,11 @@ static gboolean seekey_config_load_impl(SeekeyConfig *config, GError **error) {
                 "[general] typing-display must be one of: full, masked, off");
     return FALSE;
   }
+  if (!valid_choice(config->visual_mode, "bubbles", "bongocat", NULL)) {
+    g_set_error(error, G_OPTION_ERROR, G_OPTION_ERROR_BAD_VALUE,
+                "[general] visual-mode must be one of: bubbles, bongocat");
+    return FALSE;
+  }
   if (config->key_font_family[0] == '\0') {
     g_set_error_literal(error, G_OPTION_ERROR, G_OPTION_ERROR_BAD_VALUE,
                         "[style] font-family cannot be empty");
@@ -740,6 +805,8 @@ gboolean seekey_config_reload(SeekeyConfig *config, GError **error) {
             sizeof(reloaded.config_path));
   g_strlcpy(reloaded.matugen_path, config->matugen_path,
             sizeof(reloaded.matugen_path));
+  reloaded.explicit_config = config->explicit_config;
+  reloaded.xdg_config = config->xdg_config;
 
   if (!seekey_config_load(&reloaded, error)) {
     return FALSE;
@@ -768,6 +835,8 @@ static void keyfile_set_config(GKeyFile *key_file, const SeekeyConfig *config) {
                         config->layer_shell);
   g_key_file_set_string(key_file, "general", "typing-display",
                         config->typing_display);
+  g_key_file_set_string(key_file, "general", "visual-mode",
+                        config->visual_mode);
   g_key_file_set_boolean(key_file, "general", "merge-repeats",
                          config->merge_repeats);
   g_key_file_set_boolean(key_file, "general", "merge-modifiers",
@@ -782,18 +851,24 @@ static void keyfile_set_config(GKeyFile *key_file, const SeekeyConfig *config) {
 
   g_key_file_set_string(key_file, "style", "align", config->align);
   g_key_file_set_string(key_file, "style", "disappear", config->disappear);
+  g_key_file_set_boolean(key_file, "style", "liquid-glass", config->liquid_glass);
+  g_key_file_set_boolean(key_file, "style", "swap-accent-edge", config->swap_accent_edge);
   g_key_file_set_integer(key_file, "style", "spacing",
                          (int)config->box_spacing);
   g_key_file_set_integer(key_file, "style", "overlay-padding",
                          (int)config->overlay_padding);
+  g_key_file_set_integer(key_file, "style", "bongo-height",
+                         (int)config->bongo_height);
   g_key_file_set_integer(key_file, "style", "key-min-width",
                          (int)config->key_min_width);
   g_key_file_set_integer(key_file, "style", "key-padding-x",
                          (int)config->key_padding_x);
   g_key_file_set_integer(key_file, "style", "key-padding-y",
                          (int)config->key_padding_y);
-  g_key_file_set_integer(key_file, "style", "key-radius",
-                         (int)config->key_radius);
+  if (config->key_radius == SEEKEY_RADIUS_AUTO)
+    g_key_file_set_string(key_file, "style", "key-radius", "auto");
+  else
+    g_key_file_set_integer(key_file, "style", "key-radius", config->key_radius);
   g_key_file_set_integer(key_file, "style", "key-border-width",
                          (int)config->key_border_width);
   g_key_file_set_integer(key_file, "style", "key-font-px",
@@ -901,11 +976,35 @@ static void keyfile_restore_matugen_references(GKeyFile *key_file,
   g_free(path);
 }
 
+static double linear_srgb(double v) {
+  return v <= .04045 ? v / 12.92 : pow((v + .055) / 1.055, 2.4);
+}
+
 static void config_resolve_matugen_values(SeekeyConfig *config,
                                           GHashTable *colors) {
+  config->glass_wash.alpha = 0.f;
+  if (colors && g_str_equal(config->theme, "matugen")) {
+    const char *surface = g_hash_table_lookup(colors, "surface");
+    GdkRGBA base;
+    if (surface && gdk_rgba_parse(&base, surface)) {
+      /* Same relative luminance test as StackLife's Color.luminance(). */
+      config->glass_dark = .2126 * linear_srgb(base.red) + .7152 * linear_srgb(base.green) +
+                           .0722 * linear_srgb(base.blue) < .5;
+      const char *wash = g_hash_table_lookup(colors, config->glass_dark ?
+          "surface_container_high" : "surface_container_lowest");
+      if (wash) {
+        gdk_rgba_parse(&config->glass_wash, wash);
+        config->glass_wash.alpha = 1.f;
+      } else {
+        gdk_rgba_parse(&config->glass_wash, config->glass_dark ? "#1d1f26" : "#ffffff");
+      }
+    }
+  }
+  /* Field order matches STYLE_THEME_KEYS and the saved role provenance. */
   struct {
     char *value;
     gsize size;
+    const char *alternate;
   } fields[] = {
       {config->foreground, sizeof(config->foreground)},
       {config->background, sizeof(config->background)},
@@ -918,6 +1017,30 @@ static void config_resolve_matugen_values(SeekeyConfig *config,
       {config->placeholder_border_color,
        sizeof(config->placeholder_border_color)},
   };
+  for (gsize i = 0; i < G_N_ELEMENTS(fields); i++) {
+    if (config->matugen_raw_values[i][0] &&
+        g_str_equal(fields[i].value, config->matugen_resolved_values[i]))
+      g_strlcpy(fields[i].value, config->matugen_raw_values[i], fields[i].size);
+  }
+  /* Never combine a partial container pair with the opposite static ink.
+   * Use the older surface pair together, without changing the saved roles. */
+  const SeekeyThemePreset *preset = seekey_config_theme_lookup("matugen");
+  gboolean has_surface_pair = colors && g_hash_table_contains(colors, "surface") &&
+      g_hash_table_contains(colors, "on_surface");
+  if (colors && g_str_equal(config->theme, preset->name) &&
+      (!g_hash_table_contains(colors, "primary_container") ||
+       !g_hash_table_contains(colors, "on_primary_container"))) {
+    if (g_str_equal(config->foreground, preset->foreground) &&
+        g_str_equal(config->background, preset->background)) {
+      fields[0].alternate = "@matugen:on_surface";
+      fields[1].alternate = "@matugen:surface@0.94";
+    }
+    if (g_str_equal(config->placeholder_foreground, preset->placeholder_foreground) &&
+        g_str_equal(config->placeholder_background, preset->placeholder_background)) {
+      fields[4].alternate = "@matugen:on_surface";
+      fields[5].alternate = "@matugen:surface@0.86";
+    }
+  }
 
   for (gsize i = 0; i < G_N_ELEMENTS(fields); i++) {
     if (g_str_has_prefix(fields[i].value, "@matugen:")) {
@@ -926,8 +1049,11 @@ static void config_resolve_matugen_values(SeekeyConfig *config,
     } else {
       config->matugen_raw_values[i][0] = '\0';
       config->matugen_resolved_values[i][0] = '\0';
+      continue;
     }
-    char *resolved = seekey_matugen_resolve_value(fields[i].value, colors);
+    const char *source = fields[i].alternate ? fields[i].alternate : fields[i].value;
+    char *resolved = seekey_matugen_resolve_value(source,
+        fields[i].alternate && !has_surface_pair ? NULL : colors);
     g_strlcpy(fields[i].value, resolved, fields[i].size);
     g_free(resolved);
   }
@@ -938,6 +1064,14 @@ static void config_resolve_matugen_values(SeekeyConfig *config,
                 sizeof(config->matugen_resolved_values[i]));
     }
   }
+}
+
+gboolean seekey_config_refresh_palette(SeekeyConfig *config, const char *path,
+                                       GError **error) {
+  g_autoptr(GHashTable) colors = seekey_matugen_load(path, error);
+  if (!colors) return FALSE; /* A partial rewrite must not blank a live theme. */
+  config_resolve_matugen_values(config, colors);
+  return TRUE;
 }
 
 gboolean seekey_config_resolve_matugen(SeekeyConfig *config, GError **error) {
@@ -990,16 +1124,7 @@ gboolean seekey_config_resolve_matugen(SeekeyConfig *config, GError **error) {
 
 static void keyfile_preserve_theme_inheritance(GKeyFile *key_file,
                                                const SeekeyConfig *config,
-                                               char **raw_values,
-                                               gboolean existing_file) {
-  gboolean has_dynamic_source = FALSE;
-  for (gsize i = 0; i < G_N_ELEMENTS(STYLE_THEME_KEYS); i++) {
-    if (config->matugen_raw_values[i][0] != '\0') {
-      has_dynamic_source = TRUE;
-      break;
-    }
-  }
-  if (!existing_file && !has_dynamic_source) return;
+                                               char **raw_values) {
 
   SeekeyConfig themed;
   seekey_config_set_defaults(&themed);
@@ -1083,8 +1208,7 @@ gboolean seekey_config_save(const SeekeyConfig *config, GError **error) {
   keyfile_set_config(key_file, config);
   keyfile_restore_matugen_references(key_file, config, raw_style_values,
                                      theme_unchanged);
-  keyfile_preserve_theme_inheritance(key_file, config, raw_style_values,
-                                     existing_file);
+  keyfile_preserve_theme_inheritance(key_file, config, raw_style_values);
   for (gsize i = 0; i < G_N_ELEMENTS(raw_style_values); i++) {
     g_free(raw_style_values[i]);
   }
@@ -1175,6 +1299,16 @@ gboolean seekey_config_validate(const SeekeyConfig *config, GError **error) {
                 "typing-display must be one of: full, masked, off");
     return FALSE;
   }
+  if (!valid_choice(config->visual_mode, "bubbles", "bongocat", NULL)) {
+    g_set_error(error, G_OPTION_ERROR, G_OPTION_ERROR_BAD_VALUE,
+                "visual-mode must be one of: bubbles, bongocat");
+    return FALSE;
+  }
+  if (config->bongo_height < 48 || config->bongo_height > 480) {
+    g_set_error_literal(error, G_OPTION_ERROR, G_OPTION_ERROR_BAD_VALUE,
+                        "bongo-height must be from 48 to 480");
+    return FALSE;
+  }
   if (config->key_font_family[0] == '\0') {
     g_set_error_literal(error, G_OPTION_ERROR, G_OPTION_ERROR_BAD_VALUE,
                         "font-family cannot be empty");
@@ -1210,6 +1344,8 @@ static void print_help(void) {
       "  --layer-shell auto|required|off\n"
       "  --theme NAME           Color preset: default, nord, dracula, "
       "catppuccin, monokai, light, matugen\n"
+      "  --liquid-glass | --no-liquid-glass       Glass or flat bubbles\n"
+      "  --swap-accent-edge | --no-swap-accent-edge  Reverse or restore fill and edge\n"
       "  --merge-repeats        Stack identical key bubbles as Key xN "
       "(default on)\n"
       "  --no-merge-repeats     Show each key press as a separate bubble\n"
@@ -1224,6 +1360,9 @@ static void print_help(void) {
       "default 650\n"
       "  --typing-display MODE  Typed text: full, masked, or off (default "
       "full)\n"
+      "  --visual-mode MODE    Overlay renderer: bubbles or bongocat "
+      "(default bubbles)\n"
+      "  --bongo-height PX     Cat height in logical pixels, default 120\n"
       "  --fade-ms MS           Fade duration when disappear=fade, default "
       "180\n"
       "  --margin PX            Bottom margin in layer-shell mode, default 0\n"
@@ -1312,6 +1451,21 @@ gboolean seekey_parse_args(SeekeyConfig *config, int *argc, char ***argv,
                             sizeof(config->typing_display), error)) {
         return FALSE;
       }
+    } else if (g_strcmp0(arg, "--visual-mode") == 0) {
+      i++;
+      const char *value = i < *argc ? (*argv)[i] : NULL;
+      if (!parse_choice_arg("--visual-mode", value, "bubbles", "bongocat",
+                            NULL, config->visual_mode,
+                            sizeof(config->visual_mode), error)) {
+        return FALSE;
+      }
+    } else if (g_strcmp0(arg, "--bongo-height") == 0) {
+      i++;
+      const char *value = i < *argc ? (*argv)[i] : NULL;
+      if (!parse_uint_arg("--bongo-height", value, 48, 480,
+                          &config->bongo_height, error)) {
+        return FALSE;
+      }
     } else if (g_strcmp0(arg, "--fade-ms") == 0) {
       if (++i >= *argc || !parse_uint_arg("--fade-ms", (*argv)[i], 0, 3000,
                                           &config->fade_ms, error)) {
@@ -1354,6 +1508,14 @@ gboolean seekey_parse_args(SeekeyConfig *config, int *argc, char ***argv,
         return FALSE;
       }
       config->no_layer_shell = g_strcmp0(config->layer_shell, "off") == 0;
+    } else if (g_strcmp0(arg, "--liquid-glass") == 0) {
+      config->liquid_glass = TRUE;
+    } else if (g_strcmp0(arg, "--no-liquid-glass") == 0) {
+      config->liquid_glass = FALSE;
+    } else if (g_strcmp0(arg, "--swap-accent-edge") == 0) {
+      config->swap_accent_edge = TRUE;
+    } else if (g_strcmp0(arg, "--no-swap-accent-edge") == 0) {
+      config->swap_accent_edge = FALSE;
     } else if (g_strcmp0(arg, "--merge-repeats") == 0) {
       config->merge_repeats = TRUE;
     } else if (g_strcmp0(arg, "--no-merge-repeats") == 0) {

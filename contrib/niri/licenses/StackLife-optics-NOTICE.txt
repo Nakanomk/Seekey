@@ -1,0 +1,36 @@
+StackLife optics for the separately built niri compositor
+
+Copyright 2026, compose-miuix-ui contributors (Apache License, Version 2.0).
+The complete upstream license is in Miuix-Apache-2.0.txt alongside this notice.
+
+stacklife_gaussian.frag and the edge stroke in stacklife.frag adapt the shaders
+and bindings in Miuix 0.9.5-beta02, revision
+66248bacc7be29ae6bdc0957de9458b42ac67732:
+https://github.com/compose-miuix-ui/miuix/tree/66248bacc7be29ae6bdc0957de9458b42ac67732/miuix-blur/src/commonMain/kotlin/top/yukonga/miuix/kmp/blur
+https://github.com/compose-miuix-ui/miuix/tree/66248bacc7be29ae6bdc0957de9458b42ac67732/miuix-material/src/commonMain/kotlin/top/yukonga/miuix/kmp/material
+
+stacklife.frag also ports the Apache-licensed undispersed rounded-rect
+refraction program from StackLife's DockLens.kt. It originates in BiliPai's
+LiquidLens.kt (Copyright 2026, compose-miuix-ui contributors), adapted upstream
+from Kyant0/AndroidLiquidGlass:
+https://github.com/jay3-yy/BiliPai/blob/5893c2c80739e3759ac64ae5f232cf03a94da7f8/design-system/src/main/java/com/android/purebilibili/core/ui/effect/LiquidLens.kt
+https://github.com/Kyant0/AndroidLiquidGlass
+
+Modifications: AGSL to GLSL ES; normalized compositor texture coordinates;
+merged saturation/horizontal Gaussian pass; specialized the lens, dual lights
+and surface compositing to StackLife's resting optical ACTION / CHROME state.
+The source scene is StackLife's StackLifeSurface.kt and GlassLight.kt. No
+StackLife Kotlin UI, artwork, motion or foreground content is included.
+
+The geometry-only shadow uses the original AndroidX Compose DropShadowRenderer
+procedure, Copyright 2024 The Android Open Source Project (Apache-2.0):
+https://github.com/androidx/androidx/blob/androidx-main/compose/ui/ui-graphics/src/commonMain/kotlin/androidx/compose/ui/graphics/shadow/DropShadowPainter.kt
+https://github.com/androidx/androidx/blob/androidx-main/compose/ui/ui-graphics/src/androidMain/kotlin/androidx/compose/ui/graphics/shadow/Blur.android.kt
+Modified for niri: rasterize only the visible crop into an Alpha8 mask and
+sample it in the compositor; no desktop pixels pass through the mask renderer.
+The mask uses native Skia through skia-safe 0.93.1 (MIT; rust-skia-MIT.txt)
+with Skia revision 37e26f9cc16e89c8f28d386e6748e43475f7e4a9
+(BSD-3-Clause; Skia-BSD.txt). Its CPU SkCanvas and SkMaskFilter select the
+native rasterizer and blur kernels; there is no separate analytic shadow.
+https://github.com/rust-skia/rust-skia/tree/0.93.1
+https://github.com/rust-skia/skia/tree/37e26f9cc16e89c8f28d386e6748e43475f7e4a9
