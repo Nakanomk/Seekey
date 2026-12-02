@@ -8,7 +8,7 @@
 
 <picture>
   <source media="(max-width: 600px)" srcset="docs/images/seekey-hero-mobile.webp">
-  <img src="docs/images/seekey-hero.webp" width="100%" alt="四张东方壁纸上的 Seekey 实拍：玻璃气泡显示 Shift、Ctrl + C、Ctrl + C x3 和 Hello world!，每张壁纸分别用 Matugen 取色。">
+  <img src="docs/images/seekey-hero.webp" width="100%" alt="四张壁纸的边角上，玻璃气泡分别显示 Shift、Ctrl + C、Ctrl + C x3 和 Hello world!；配色由 Matugen 从各自原图提取。">
 </picture>
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -164,6 +164,6 @@ make
 
 Seekey 本体使用 [MIT 许可证](LICENSE)。[Bongo Cat 素材](data/bongocat/SOURCE.json) 有[单独的 MIT 声明](data/bongocat/LICENSE-MIT)；[可选合成器移植](contrib/niri/README.md) 保留其[各自的许可与来源](contrib/niri/licenses/)。
 
-头图是合成按键演示的实际截图裁切；底图中的东方壁纸作品不属于 Seekey 的 MIT 授权范围。
+头图用合成按键演示气泡，只取四张东方壁纸各自最外侧的一角，不展示人物或完整构图。原画不属于 Seekey 的 MIT 授权范围。
 
 </div>

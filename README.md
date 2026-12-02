@@ -8,7 +8,7 @@ See the last few keystrokes as floating bubbles, or let a Bongo Cat tap along as
 
 <picture>
   <source media="(max-width: 600px)" srcset="docs/images/seekey-hero-mobile.webp">
-  <img src="docs/images/seekey-hero.webp" width="100%" alt="Seekey on four Touhou wallpapers: glass bubbles show Shift, Ctrl + C, Ctrl + C x3 and Hello world! Each wallpaper supplies its own Matugen colors.">
+  <img src="docs/images/seekey-hero.webp" width="100%" alt="Glass bubbles show Shift, Ctrl + C, Ctrl + C x3 and Hello world! over four small wallpaper corners, each with its own Matugen palette.">
 </picture>
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -182,6 +182,6 @@ Node.js is only needed for this maintenance command, not to build or run Seekey.
 
 Seekey is [MIT licensed](LICENSE). The [Bongo Cat assets](data/bongocat/SOURCE.json) have their [own MIT notice](data/bongocat/LICENSE-MIT); the [optional compositor port](contrib/niri/README.md) carries separate [licenses and attribution](contrib/niri/licenses/).
 
-The header uses cropped screenshots with synthetic input. The underlying Touhou wallpaper artwork is not covered by Seekey’s MIT license.
+The header shows synthetic keystrokes over small outer corners of four Touhou wallpapers, not the characters or full illustrations. The underlying artwork is not covered by Seekey’s MIT license.
 
 </div>
