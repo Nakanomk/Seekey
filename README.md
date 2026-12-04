@@ -13,10 +13,6 @@
 ![Platform: Linux](https://img.shields.io/badge/Platform-Wayland-FCC624.svg)
 ![GTK4](https://img.shields.io/badge/GTK-4-7FE7FE.svg)
 [![Release: v0.3.3](https://img.shields.io/badge/version-0.3.3-44cc11.svg)](https://github.com/Nakanomk/Seekey/releases/tag/v0.3.3)
-<!-- ALL-CONTRIBUTORS-BADGE:START - Do not remove or modify this section -->
-[![All Contributors](https://img.shields.io/badge/all_contributors-3-orange.svg?style=flat-square)](#contributors-)
-<!-- ALL-CONTRIBUTORS-BADGE:END -->
-
 **[English](README.md)** · **[简体中文](README.zh-CN.md)** · **[📖 Wiki](https://github.com/Nakanomk/Seekey/wiki)**
 
 </div>
@@ -36,14 +32,15 @@ With the [build dependencies](https://github.com/Nakanomk/Seekey/wiki/Build-from
 ```sh
 # 1 - Just Install
 ./install.sh
-./install.sh --uninstall	# No...
+./install.sh --uninstall # No...
 
 # 2 - Build && Use
 make
-./seekey --config seekey.ini.example --validate-config	
-./seekey --xdg --config-gui	# if you prefer terminals
-./seekey --xdg	# if you are ready
+./seekey --config seekey.ini.example --validate-config 
+./seekey --xdg --config-gui # if you prefer terminals
+./seekey --xdg # if you are ready
 ```
+
 See the [example INI](seekey.ini.example) for a starting point.
 
 > **Preview works, but no keys appear live?** Seekey needs **both** OS permission
