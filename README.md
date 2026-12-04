@@ -4,16 +4,13 @@
 
 **A tiny Wayland keyboard visualizer.**
 
-See the last few keystrokes as floating bubbles, or let a Bongo Cat tap along as you type.
-
 <picture>
   <source media="(max-width: 600px)" srcset="docs/images/seekey-hero-mobile.webp">
   <img src="docs/images/seekey-hero.webp" width="100%" alt="Glass bubbles show Shift, Ctrl + C, Ctrl + C x3 and Hello world! over four small wallpaper corners, each with its own Matugen palette.">
 </picture>
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-![Language: C](https://img.shields.io/badge/Language-C-00599C.svg)
-![Platform: Linux](https://img.shields.io/badge/Platform-Linux%20%2F%20Wayland-FCC624.svg)
+![Platform: Linux](https://img.shields.io/badge/Platform-Wayland-FCC624.svg)
 ![GTK4](https://img.shields.io/badge/GTK-4-7FE7FE.svg)
 [![Release: v0.3.3](https://img.shields.io/badge/version-0.3.3-44cc11.svg)](https://github.com/Nakanomk/Seekey/releases/tag/v0.3.3)
 <!-- ALL-CONTRIBUTORS-BADGE:START - Do not remove or modify this section -->
@@ -28,46 +25,32 @@ See the last few keystrokes as floating bubbles, or let a Bongo Cat tap along as
 
 ## ✨ What is this?
 
-Ever watched a tutorial where a window moved and nobody said which shortcut did it?
-Seekey shows the keys along the bottom of your Wayland desktop. The overlay lets
-clicks through and doesn't take keyboard focus. For a quieter corner of the screen,
-switch to Bongo Cat: its paws follow the keys you hold on a little US keyboard.
+It's a key visualizer that *floats* on your screen on Wayland. Especially designed for `layer-shell` WMs.
 
-> Recording a tutorial? Try the settings preview first. It plays sample input;
-> you can choose a look without showing a single real keystroke.
-
----
+If you want to record a tutorial or something, this would be nice.
 
 ## 🚀 Quick start
 
-Get the [v0.3.3 source](https://github.com/Nakanomk/Seekey/releases/tag/v0.3.3)
-on GitHub; this release is **not published to the AUR**. With the
-[build dependencies](https://github.com/Nakanomk/Seekey/wiki/Build-from-Source)
-installed, try it from the source directory without installing:
+With the [build dependencies](https://github.com/Nakanomk/Seekey/wiki/Build-from-Source) installed:
 
 ```sh
+# 1 - Just Install
+./install.sh
+./install.sh --uninstall	# No...
+
+# 2 - Build && Use
 make
-./seekey --config seekey.ini.example --validate-config
-./seekey --xdg --config-gui
+./seekey --config seekey.ini.example --validate-config	
+./seekey --xdg --config-gui	# if you prefer terminals
+./seekey --xdg	# if you are ready
 ```
-
-The menu uses fuzzel ≥ 1.11 when available, or GTK otherwise. Prefer a terminal?
-Use `--config-tui` instead. If a real overlay is already running, the editor leaves
-it on screen rather than drawing a second preview. Save and restart that overlay
-to apply general appearance changes.
-
-When you're ready to show real input, run `./seekey --xdg` from your desktop
-session. The desktop entry also uses `--xdg`. Without it, Seekey uses
-`./seekey.ini` if present, then built-in defaults. An explicit `--config PATH`
-takes priority. See the [example INI](seekey.ini.example) for a starting point.
+See the [example INI](seekey.ini.example) for a starting point.
 
 > **Preview works, but no keys appear live?** Seekey needs **both** OS permission
 > to read the device and login1 verification of the capture process's **own**
 > active, unlocked, local session on that device's seat. A session ID in the
 > environment cannot authorize a sessionless service. The installer does not
 > grant device access; ask your administrator about local policy.
-
----
 
 ## 🌟 Highlights
 
@@ -86,26 +69,9 @@ a layer-shell bubble. The compositor gets geometry, colors and opacity, **not ke
 labels**; Seekey gets no pixels back. High contrast, power saver, disabled optics
 or an exhausted rendering budget also keep the flat look.
 
-### Choose what viewers can see
-
-`typing-display=full` shows typed characters by default. `masked` shows one fixed
-label per typing burst, not its length; `off` hides the character keys. Both
-protect the `A` in `Ctrl+A`, even in debug output and cat highlights. Non-text
-shortcuts such as `Ctrl+F2` can still appear.
-
-The editor can tighten privacy live; a disk save alone does **not** confirm the
-running overlay changed. Relaxing privacy requires a restart. The live overlay
-and controls need a private, user-owned `XDG_RUNTIME_DIR`.
-
-If capture loses authorization, Seekey closes its readers and clears pending input,
-visible history and held cat keys. It pauses if it can't monitor device permissions
-and drops a queue that overruns rather than replaying old keys. It cannot recognize
-password fields or a lock your desktop doesn't report to login1. **Stop the overlay
-if no activity may be visible.**
-
----
-
 ## 📦 Install
+
+> If you want a quick start, just scroll above and see [Quick start](##🚀 Quick start)
 
 Run `./install.sh` from the release source to build and install under `~/.local`,
 including the desktop entry. Use `--system` for `/usr/local`; `--uninstall` reverses
@@ -150,7 +116,7 @@ replace niri.
 
 Thanks to everyone contributing code, documentation, bug reports and fixes.
 This project uses [All Contributors](https://allcontributors.org/) to recognize
-contributions beyond Git's commit statistics; the icons link to the work.
+contributions.
 
 <!-- ALL-CONTRIBUTORS-LIST:START - Do not remove or modify this section -->
 <!-- prettier-ignore-start -->
@@ -170,10 +136,6 @@ contributions beyond Git's commit statistics; the icons link to the work.
 
 <!-- ALL-CONTRIBUTORS-LIST:END -->
 
-Maintainers: update `.all-contributorsrc`, then regenerate both READMEs with
-`npx --yes --package=@all-contributors/cli@7.1.0 all-contributors generate`.
-Node.js is only needed for this maintenance command, not to build or run Seekey.
-
 ---
 
 <div align="center">
@@ -182,6 +144,6 @@ Node.js is only needed for this maintenance command, not to build or run Seekey.
 
 Seekey is [MIT licensed](LICENSE). The [Bongo Cat assets](data/bongocat/SOURCE.json) have their [own MIT notice](data/bongocat/LICENSE-MIT); the [optional compositor port](contrib/niri/README.md) carries separate [licenses and attribution](contrib/niri/licenses/).
 
-The header shows synthetic keystrokes over small outer corners of four Touhou wallpapers, not the characters or full illustrations. The underlying artwork is not covered by Seekey’s MIT license.
-
 </div>
+
+*The header shows synthetic keystrokes over small outer corners of four Touhou wallpapers, not the characters or full illustrations. The underlying artwork is not covered by Seekey’s MIT license.*
