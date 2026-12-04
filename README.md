@@ -13,6 +13,7 @@
 ![Platform: Linux](https://img.shields.io/badge/Platform-Wayland-FCC624.svg)
 ![GTK4](https://img.shields.io/badge/GTK-4-7FE7FE.svg)
 [![Release: v0.3.3](https://img.shields.io/badge/version-0.3.3-44cc11.svg)](https://github.com/Nakanomk/Seekey/releases/tag/v0.3.3)
+
 **[English](README.md)** · **[简体中文](README.zh-CN.md)** · **[📖 Wiki](https://github.com/Nakanomk/Seekey/wiki)**
 
 </div>
