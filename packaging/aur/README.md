@@ -5,7 +5,10 @@ This directory contains templates for two independent AUR packages:
 - `seekey`: stable releases from immutable GitHub tags
 - `seekey-git`: the latest commit from the `main` branch
 
-The upstream stable release is [v0.3.3](https://github.com/Nakanomk/Seekey/releases/tag/v0.3.3). Check the version in the AUR before installing: package publication is separate from the GitHub release. Neither package installs the optional niri port.
+The upstream stable release is [v0.3.4](https://github.com/Nakanomk/Seekey/releases/tag/v0.3.4).
+Choose [seekey](https://aur.archlinux.org/packages/seekey) or
+[seekey-git](https://aur.archlinux.org/packages/seekey-git), not both.
+Neither package grants device access or installs the optional niri port.
 
 Each subdirectory becomes its own AUR Git repository. Do not push the whole
 upstream Seekey repository to AUR.
@@ -31,16 +34,14 @@ namcap PKGBUILD seekey-*.pkg.tar.zst
 makepkg --printsrcinfo > .SRCINFO
 ```
 
-For publication, copy only these three files and remove the retired **tracked
-packaging input** from the AUR clone (not a file on the installed system):
+For publication, copy only the three packaging files to a fresh AUR clone:
 
 ```sh
 git clone ssh://aur@aur.archlinux.org/seekey.git /tmp/seekey-aur
 cp PKGBUILD .SRCINFO seekey.install /tmp/seekey-aur/
 cd /tmp/seekey-aur
-git rm --ignore-unmatch -- 70-seekey-input.rules
 git add PKGBUILD .SRCINFO seekey.install
-git commit -m "Stop granting raw input access in seekey packaging"
+git commit -m "Update seekey to 0.3.4"
 git push
 ```
 
@@ -68,7 +69,6 @@ Push it to a separate AUR repository:
 git clone ssh://aur@aur.archlinux.org/seekey-git.git /tmp/seekey-git-aur
 cp PKGBUILD .SRCINFO seekey.install /tmp/seekey-git-aur/
 cd /tmp/seekey-git-aur
-git rm --ignore-unmatch -- 70-seekey-input.rules
 git add PKGBUILD .SRCINFO seekey.install
 git commit -m "Update seekey-git packaging"
 git push

@@ -1,7 +1,7 @@
 # Maintainer: Nakanomk <56832666+Nakanomk@users.noreply.github.com>
 
 pkgname=seekey-git
-pkgver=0.3.3.r50.gb7c91d6
+pkgver=0.3.4.r56.gdc69bc1
 pkgrel=1
 pkgdesc='Wayland keyboard visualizer with floating key bubbles (git version)'
 arch=('x86_64')
@@ -27,14 +27,14 @@ makedepends=(
   'git'
   'pkgconf'
 )
-checkdepends=('dbus' 'xorg-server-xvfb')
+checkdepends=('dbus' 'util-linux' 'xorg-server-xvfb' 'xorg-xauth')
 optdepends=(
-  'fuzzel: native settings menu for --config-gui (a built-in GTK menu is used without it)'
+  'fuzzel>=1.11: native settings menu for --config-gui (otherwise built-in GTK)'
 )
-provides=('seekey')
+provides=("seekey=$pkgver")
 conflicts=('seekey')
 install=seekey.install
-source=('seekey::git+https://github.com/Nakanomk/Seekey.git')
+source=("seekey::git+$url.git#branch=main")
 # VCS sources are intentionally checksummed as SKIP: their contents are
 # selected by Git and pkgver(), not by a fixed archive hash.
 sha256sums=('SKIP')
@@ -56,13 +56,13 @@ build() {
 }
 
 check() {
-  GDK_BACKEND=x11 GSK_RENDERER=cairo GTK_A11Y=none \
-    xvfb-run -a dbus-run-session -- make -C seekey check
+  make -C seekey PREFIX=/usr check
 }
 
 package() {
   make -C seekey DESTDIR="$pkgdir" PREFIX=/usr install
 
+  mv "$pkgdir/usr/share/licenses/seekey" "$pkgdir/usr/share/licenses/$pkgname"
   install -Dm644 seekey/LICENSE \
     "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

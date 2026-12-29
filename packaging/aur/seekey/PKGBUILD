@@ -1,7 +1,7 @@
 # Maintainer: Nakanomk <56832666+Nakanomk@users.noreply.github.com>
 
 pkgname=seekey
-pkgver=0.3.3
+pkgver=0.3.4
 pkgrel=1
 pkgdesc='Wayland keyboard visualizer with floating key bubbles'
 arch=('x86_64')
@@ -26,21 +26,20 @@ makedepends=(
   'gettext'
   'pkgconf'
 )
-checkdepends=('dbus' 'xorg-server-xvfb')
+checkdepends=('dbus' 'util-linux' 'xorg-server-xvfb' 'xorg-xauth')
 optdepends=(
-  'fuzzel: native settings menu for --config-gui (a built-in GTK menu is used without it)'
+  'fuzzel>=1.11: native settings menu for --config-gui (otherwise built-in GTK)'
 )
 install=seekey.install
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('72862b3ec2530f6c416587c0534d1a059fd4784b2cfa0c64c4a3fe18220ec3d1')
+sha256sums=('191dd44c1f51c2a081bce7730b0e4bf2270abf7afb8b516de1717a19f8ab492a')
 
 build() {
   make -C "Seekey-$pkgver" PREFIX=/usr
 }
 
 check() {
-  GDK_BACKEND=x11 GSK_RENDERER=cairo GTK_A11Y=none \
-    xvfb-run -a dbus-run-session -- make -C "Seekey-$pkgver" check
+  make -C "Seekey-$pkgver" PREFIX=/usr check
 }
 
 package() {
