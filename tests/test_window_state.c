@@ -6,43 +6,34 @@
 #include <glib/gstdio.h>
 #include <stdlib.h>
 
-static char *saved_xdg_state = NULL;
-
-static void env_swap_save(void)
+static void restore_state_home(const char *saved)
 {
-    saved_xdg_state = g_strdup(g_getenv("XDG_STATE_HOME"));
-}
-
-static void env_swap_restore(void)
-{
-    if (saved_xdg_state != NULL) {
-        g_setenv("XDG_STATE_HOME", saved_xdg_state, TRUE);
-        g_free(saved_xdg_state);
-        saved_xdg_state = NULL;
-    } else {
+    if (saved != NULL)
+        g_setenv("XDG_STATE_HOME", saved, TRUE);
+    else
         g_unsetenv("XDG_STATE_HOME");
-    }
 }
 
 static void test_state_path_default(void)
 {
-    env_swap_save();
+    g_autofree char *saved = g_strdup(g_getenv("XDG_STATE_HOME"));
     g_unsetenv("XDG_STATE_HOME");
-    char *p = seekey_window_state_path();
-    TEST_ASSERT_NOT_NULL(p);
-    TEST_ASSERT_TRUE(g_str_has_suffix(p, "seekey/window.ini"));
-    g_free(p);
-    env_swap_restore();
+    g_autofree char *fallback = seekey_window_state_path();
+    g_setenv("XDG_STATE_HOME", "relative/state", TRUE);
+    g_autofree char *relative = seekey_window_state_path();
+    restore_state_home(saved);
+    TEST_ASSERT_NOT_NULL(fallback);
+    TEST_ASSERT_TRUE(g_str_has_suffix(fallback, "seekey/window.ini"));
+    TEST_ASSERT_EQUAL_STRING(fallback, relative);
 }
 
 static void test_state_path_env_override(void)
 {
-    env_swap_save();
+    g_autofree char *saved = g_strdup(g_getenv("XDG_STATE_HOME"));
     g_setenv("XDG_STATE_HOME", "/tmp/custom/state", TRUE);
-    char *p = seekey_window_state_path();
+    g_autofree char *p = seekey_window_state_path();
+    restore_state_home(saved);
     TEST_ASSERT_EQUAL_STRING("/tmp/custom/state/seekey/window.ini", p);
-    g_free(p);
-    env_swap_restore();
 }
 
 static void test_state_load_missing_returns_zeroed(void)
@@ -103,8 +94,9 @@ static void test_state_load_malformed_returns_zeroed(void)
 {
     seekey_window_state_clear();
     char *path = seekey_window_state_path();
-    /* Write garbage to the state file. */
-    g_file_set_contents(path, "this is not [ini\n\n[[", -1, NULL);
+    g_autofree char *dir = g_path_get_dirname(path);
+    TEST_ASSERT_EQUAL_INT(0, g_mkdir_with_parents(dir, 0700));
+    TEST_ASSERT_TRUE(g_file_set_contents(path, "this is not [ini\n\n[[", -1, NULL));
     g_free(path);
 
     SeekeyWindowState s;
@@ -158,9 +150,9 @@ static void test_state_clear_removes_file(void)
 static void test_state_clear_noop_when_missing(void)
 {
     seekey_window_state_clear();
-    /* Calling again should be a no-op, no crash. */
     seekey_window_state_clear();
-    TEST_ASSERT_TRUE(TRUE);
+    g_autofree char *path = seekey_window_state_path();
+    TEST_ASSERT_FALSE(g_file_test(path, G_FILE_TEST_EXISTS));
 }
 
 int run_window_state_tests(void)
@@ -172,7 +164,7 @@ int run_window_state_tests(void)
                 error != NULL ? error->message : "unknown error");
     }
     g_clear_error(&error);
-    env_swap_save();
+    g_autofree char *saved = g_strdup(g_getenv("XDG_STATE_HOME"));
     g_setenv("XDG_STATE_HOME", state_home, TRUE);
 
     UnityBegin("test_window_state.c");
@@ -193,6 +185,6 @@ int run_window_state_tests(void)
     g_rmdir(state_home);
     g_free(seekey_dir);
     g_free(state_home);
-    env_swap_restore();
+    restore_state_home(saved);
     return failures;
 }

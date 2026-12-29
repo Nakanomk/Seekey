@@ -14,7 +14,7 @@ typedef struct {
 
 /* Return a newly-allocated path to the state file (caller frees with
  * g_free). Falls back to ~/.local/state/seekey/window.ini if
- * XDG_STATE_HOME is unset. */
+ * XDG_STATE_HOME is unset or not an absolute path. */
 char *seekey_window_state_path(void);
 
 /* Load state. Missing or malformed files are not errors: the function

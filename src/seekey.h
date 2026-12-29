@@ -1,6 +1,6 @@
 #pragma once
 
-#define SEEKEY_VERSION "0.3.3"
+#define SEEKEY_VERSION "0.3.4"
 
 /* gettext package name and locale dir (overridable at build time) */
 #ifndef GETTEXT_PACKAGE
@@ -31,6 +31,11 @@ enum {
     SEEKEY_SCROLL_LEFT  = 0x10002,
     SEEKEY_SCROLL_RIGHT = 0x10003,
 };
+
+static inline gboolean seekey_is_vertical_scroll(guint code)
+{
+    return code == SEEKEY_SCROLL_UP || code == SEEKEY_SCROLL_DOWN;
+}
 
 #define SEEKEY_MAX_ICON_OVERRIDES 64
 #define SEEKEY_THEME_COLOR_COUNT 7

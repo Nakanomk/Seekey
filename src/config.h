@@ -35,7 +35,22 @@ gboolean seekey_config_apply_theme(SeekeyConfig *config, const char *name);
 /* Pin a literal or raw Matugen reference; NULL or "auto" restores theme ink. */
 void seekey_config_set_ink(SeekeyConfig *config, gboolean placeholder,
                            const char *value);
-/* The source literal or Matugen reference, not a palette snapshot. */
+
+/* Style slots in matugen_raw_values order. */
+enum {
+  SEEKEY_STYLE_FOREGROUND,
+  SEEKEY_STYLE_BACKGROUND,
+  SEEKEY_STYLE_BORDER_COLOR,
+  SEEKEY_STYLE_SHADOW,
+  SEEKEY_STYLE_PLACEHOLDER_FOREGROUND,
+  SEEKEY_STYLE_PLACEHOLDER_BACKGROUND,
+  SEEKEY_STYLE_PLACEHOLDER_BORDER_COLOR,
+};
+G_STATIC_ASSERT(SEEKEY_STYLE_PLACEHOLDER_BORDER_COLOR + 1 == SEEKEY_THEME_COLOR_COUNT);
+
+/* The source literal or Matugen reference, not a palette snapshot.
+ * Invalid slots return NULL. */
+const char *seekey_config_style_source(const SeekeyConfig *config, gsize slot);
 const char *seekey_config_ink_source(const SeekeyConfig *config, gboolean placeholder);
 /* Whether the renderer may adapt this ink to the actual bubble fill. */
 gboolean seekey_config_uses_theme_ink(const SeekeyConfig *config, gboolean placeholder);
@@ -89,8 +104,7 @@ gboolean seekey_config_print(const SeekeyConfig *config, GError **error);
 /* Validate the configuration; returns TRUE if everything is consistent. */
 gboolean seekey_config_validate(const SeekeyConfig *config, GError **error);
 
-/* Parse command-line arguments. Mutates `config` and `*argc`/`*argv`
- * for GTK. Returns FALSE on parse error. */
+/* Apply command-line overrides to `config`. Returns FALSE on parse error. */
 gboolean seekey_parse_args(SeekeyConfig *config, int *argc, char ***argv,
                            GError **error);
 

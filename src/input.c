@@ -163,8 +163,10 @@ static void enqueue_dispatch(SeekeyInput *input, const Dispatch *item, gint64 mo
         input->tail_mouse_us = mouse_us;
         if (last && !last->is_state && last->event.is_mouse && fresh &&
             last->event.code == item->event.code) {
-            last->event.occurrences += MIN(G_MAXUINT - last->event.occurrences,
-                                           item->event.occurrences);
+            /* Fold vertical scroll bursts for delivery, not for counting. */
+            if (!seekey_is_vertical_scroll(item->event.code))
+                last->event.occurrences += MIN(G_MAXUINT - last->event.occurrences,
+                                               item->event.occurrences);
             g_mutex_unlock(&input->lock);
             return;
         }
@@ -748,7 +750,10 @@ static void emit_event(SeekeyInput *input, InputDevice *device,
              * pressed any other key. So don't arm the pending flag if some
              * other modifier is already held (e.g. Ctrl then Shift) — in
              * that case Shift is part of a combo, not a solo press. */
-            input->shift_pending = (mask & ~SEEKEY_MOD_SHIFT) == 0;
+            /* Overlapping Shift keys, including on different keyboards,
+             * form one hold. A second down must not rearm a used Shift. */
+            if (input->pressed[KEY_LEFTSHIFT] + input->pressed[KEY_RIGHTSHIFT] == 1)
+                input->shift_pending = (mask & ~SEEKEY_MOD_SHIFT) == 0;
             return;
         }
 
@@ -771,6 +776,7 @@ static void emit_event(SeekeyInput *input, InputDevice *device,
         *key = KEY_IDLE;
         if (--input->pressed[ev->code] != 0) return;
         if (is_shift_code(ev->code)) {
+            if (input->pressed[KEY_LEFTSHIFT] || input->pressed[KEY_RIGHTSHIFT]) return;
             gboolean was_pending = input->shift_pending;
             input->shift_pending = FALSE;
             /* If Shift was held and released with no other key pressed in
@@ -891,7 +897,7 @@ static void handle_mouse_event(SeekeyInput *input, InputDevice *device,
              * stream on the same axis. Keep the other axis's cadence. */
             if (input->scroll_direction[horizontal] != code)
                 input->scroll_direction[horizontal] = 0;
-            emit_mouse_event(input, code, (guint)(delta < 0 ? -delta : delta));
+            emit_mouse_event(input, code, horizontal ? (guint)(delta < 0 ? -delta : delta) : 1);
         } else {
             emit_scroll_event(input, horizontal, ev->value);
         }
@@ -1074,20 +1080,6 @@ static WatchAction drain_input_watch(SeekeyInput *input)
     return action;
 }
 
-/* Even if the final seat equals its old value, an intervening assignment
- * invalidates the old fd's backlog. Never route it through read_device_events. */
-static void invalidate_seat_reader(dev_t devnum, gpointer data)
-{
-    SeekeyInput *input = data;
-    GPtrArray *groups[] = { input->devices, input->mouse_devices };
-    for (guint g = 0; g < G_N_ELEMENTS(groups); g++) {
-        for (guint i = 0; i < groups[g]->len; i++) {
-            InputDevice *device = g_ptr_array_index(groups[g], i);
-            if (device->devnum == devnum) device->active = FALSE;
-        }
-    }
-}
-
 static void disable_input_readers(SeekeyInput *input)
 {
     /* The GUI might be executing one callback without the lock. Its next
@@ -1110,6 +1102,30 @@ static void disable_input_readers(SeekeyInput *input)
         enqueue_dispatch(input, &reset, 0);
     }
     if (input->key_state_callback) dispatch_state(input, SEEKEY_KEY_STATE_RESET, 0);
+}
+
+typedef struct {
+    SeekeyInput *input;
+    gboolean invalidated;
+} SeatUpdate;
+
+/* Even if the final seat is unchanged, an intervening assignment invalidates
+ * both the old fd and any output already waiting in the unattributed queue. */
+static void invalidate_seat_reader(dev_t devnum, gpointer data)
+{
+    SeatUpdate *update = data;
+    SeekeyInput *input = update->input;
+    GPtrArray *groups[] = { input->devices, input->mouse_devices };
+    for (guint g = 0; g < G_N_ELEMENTS(groups); g++) {
+        for (guint i = 0; i < groups[g]->len; i++) {
+            InputDevice *device = g_ptr_array_index(groups[g], i);
+            if (device->devnum == devnum) {
+                disable_input_readers(input);
+                update->invalidated = TRUE;
+                return;
+            }
+        }
+    }
 }
 
 static void stop_after_monitor_failure(SeekeyInput *input)
@@ -1191,15 +1207,6 @@ static void run_input_worker(SeekeyInput *input, gint64 retry_interval)
         }
         if (set.fds[STOP_SLOT].revents) break;
         short seat_flags = set.fds[SEAT_SLOT].revents;
-        if (seat_flags) {
-            if ((seat_flags & broken) ||
-                !seekey_input_seat_drain(input->seat, invalidate_seat_reader, input)) {
-                stop_after_monitor_failure(input);
-                g_printerr("seekey: input seat monitor unavailable; input disabled. "
-                           "Reactivate the session or restart Seekey.\n");
-                break;
-            }
-        }
         short watch_flags = set.fds[WATCH_SLOT].revents;
         if (seat_flags || watch_flags) {
             /* Preserve legitimate buffered unplug tails, but never keep a
@@ -1212,22 +1219,29 @@ static void run_input_worker(SeekeyInput *input, gint64 retry_interval)
                         set.readers[i]->more = more = TRUE;
                 }
             }
-            if (watch_flags) {
-                WatchAction action = (watch_flags & broken) ? WATCH_LOST : drain_input_watch(input);
-                if (action == WATCH_IGNORE && !seat_flags && !rescan) continue;
-                if (action >= WATCH_REOPEN) {
-                    /* UI records have no device provenance. Discard all
-                     * pending output and libinput's shared queue, then
-                     * acquire fresh descriptors under current policy. */
-                    disable_input_readers(input);
-                    pad_failed = more = FALSE;
-                    topology_changed = TRUE;
-                }
-                if (action == WATCH_LOST) {
-                    close(input->watch_fd);
-                    input->watch_fd = -1;
-                    retry_at = g_get_monotonic_time() + retry_interval;
-                }
+            SeatUpdate seat = { .input = input };
+            if (seat_flags && ((seat_flags & broken) ||
+                !seekey_input_seat_drain(input->seat, invalidate_seat_reader, &seat))) {
+                stop_after_monitor_failure(input);
+                g_printerr("seekey: input seat monitor unavailable; input disabled. "
+                           "Reactivate the session or restart Seekey.\n");
+                break;
+            }
+            WatchAction action = WATCH_IGNORE;
+            if (watch_flags)
+                action = (watch_flags & broken) ? WATCH_LOST : drain_input_watch(input);
+            if (action == WATCH_IGNORE && !seat_flags && !rescan) continue;
+            if (seat.invalidated || action >= WATCH_REOPEN) {
+                /* Reacquire fresh readers and poll mappings after discarding
+                 * pending output and libinput's shared queue. */
+                if (!seat.invalidated) disable_input_readers(input);
+                pad_failed = more = FALSE;
+                topology_changed = TRUE;
+            }
+            if (action == WATCH_LOST) {
+                close(input->watch_fd);
+                input->watch_fd = -1;
+                retry_at = g_get_monotonic_time() + retry_interval;
             }
             if (scan_input_devices(input, &topology_changed)) rebuild_keyboard_state(input);
             rescan = FALSE;

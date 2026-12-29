@@ -313,6 +313,7 @@ static void test_field_input_uint_validation_and_apply(void)
     TEST_ASSERT_TRUE(tui_field_input_valid(&field, "10"));
     TEST_ASSERT_FALSE(tui_field_input_valid(&field, "11"));
     TEST_ASSERT_FALSE(tui_field_input_valid(&field, "5x"));
+    TEST_ASSERT_FALSE(tui_field_apply_input(&field, " -18446744073709551615"));
     TEST_ASSERT_FALSE(tui_field_input_valid(&field, ""));
 
     tui_field_apply_input(&field, "11");
@@ -376,6 +377,48 @@ static void test_ink_editor_can_pin_and_restore_the_current_theme(void)
     }
 }
 
+static void test_editor_round_trips_dynamic_fill_and_can_pin_same_color(void)
+{
+    g_autofree char *palette = test_write_file("colors.json",
+        "{\"colors\":{\"surface\":\"#123456\",\"primary\":\"#123456\"}}");
+    g_autofree char *path = test_write_file("editor.ini",
+        "[style]\nbackground=@matugen:surface\n");
+    SeekeyConfig c;
+    seekey_config_set_defaults(&c);
+    g_strlcpy(c.matugen_path, palette, sizeof(c.matugen_path));
+    g_strlcpy(c.config_path, path, sizeof(c.config_path));
+    TEST_ASSERT_TRUE(seekey_config_load(&c, NULL));
+    TuiField fields[TUI_FIELD_COUNT];
+    size_t count;
+    tui_build_fields(fields, &count, &c);
+    for (size_t i = 0; i < count; i++) {
+        TuiField *field = &fields[i];
+        if (!g_str_equal(field->label, "background")) continue;
+        char value[64];
+        tui_field_value(field, value, sizeof(value));
+        TEST_ASSERT_EQUAL_STRING("@matugen:surface", value);
+        TEST_ASSERT_TRUE(tui_field_apply_input(field, "@matugen:primary"));
+        TEST_ASSERT_TRUE(seekey_config_save(&c, NULL));
+        TEST_ASSERT_TRUE(seekey_config_reload(&c, NULL));
+        TEST_ASSERT_EQUAL_STRING("#123456", c.background);
+        tui_field_value(field, value, sizeof(value));
+        TEST_ASSERT_EQUAL_STRING("@matugen:primary", value);
+
+        TEST_ASSERT_TRUE(tui_field_apply_input(field, "#123456"));
+        TEST_ASSERT_TRUE(seekey_config_save(&c, NULL));
+        TEST_ASSERT_TRUE(seekey_config_reload(&c, NULL));
+        tui_field_value(field, value, sizeof(value));
+        TEST_ASSERT_EQUAL_STRING("#123456", value);
+
+        TEST_ASSERT_TRUE(tui_field_apply_input(field, " @matugen:surface@0.8 "));
+        TEST_ASSERT_TRUE(seekey_config_save(&c, NULL));
+        TEST_ASSERT_TRUE(seekey_config_reload(&c, NULL));
+        TEST_ASSERT_EQUAL_STRING("alpha(#123456, 0.8)", c.background);
+        return;
+    }
+    TEST_FAIL_MESSAGE("background field not found");
+}
+
 static void test_field_input_rejects_string_truncation(void)
 {
     char value[8] = "old";
@@ -387,6 +430,7 @@ static void test_field_input_rejects_string_truncation(void)
 
     TEST_ASSERT_TRUE(tui_field_input_valid(&field, "1234567"));
     TEST_ASSERT_FALSE(tui_field_input_valid(&field, "12345678"));
+    TEST_ASSERT_FALSE(tui_field_apply_input(&field, "1234\xe4\xb8"));
 
     tui_field_apply_input(&field, "12345678");
     TEST_ASSERT_EQUAL_STRING("old", value);
@@ -534,6 +578,7 @@ int run_tui_tests(void)
     RUN_TEST(test_field_input_uint_validation_and_apply);
     RUN_TEST(test_radius_editor_round_trips_capsule_and_fixed_corners);
     RUN_TEST(test_ink_editor_can_pin_and_restore_the_current_theme);
+    RUN_TEST(test_editor_round_trips_dynamic_fill_and_can_pin_same_color);
     RUN_TEST(test_field_input_rejects_string_truncation);
     RUN_TEST(test_field_input_checks_color_capacity);
     RUN_TEST(test_reset_field_uint);

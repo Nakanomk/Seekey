@@ -4,9 +4,9 @@
 #
 msgid ""
 msgstr ""
-"Project-Id-Version: seekey 0.3.3\n"
+"Project-Id-Version: seekey 0.3.4\n"
 "Report-Msgid-Bugs-To: https://github.com/Nakanomk/seekey/issues\n"
-"POT-Creation-Date: 2026-12-02 05:33-0800\n"
+"POT-Creation-Date: 2026-12-29 09:10-0800\n"
 "PO-Revision-Date: 2026-12-02 06:33-0800\n"
 "Last-Translator: Seekey contributors\n"
 "Language-Team: Chinese (Simplified)\n"
@@ -16,24 +16,24 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=1; plural=0;\n"
 
-#: src/main.c:488
+#: src/main.c:496
 msgid "seekey: map fired but no GdkSurface available\n"
 msgstr "seekey：map 事件触发但没有可用的 GdkSurface\n"
 
-#: src/main.c:496
+#: src/main.c:504
 msgid "seekey: input region set to empty (click-through enabled)\n"
 msgstr "seekey：input region 已设为空（点击穿透已开启）\n"
 
-#: src/main.c:518
+#: src/main.c:526
 msgid "seekey: compositor unknown (no WAYLAND_DISPLAY)\n"
 msgstr "seekey：未检测到合成器（没有 WAYLAND_DISPLAY）\n"
 
-#: src/main.c:523
+#: src/main.c:531
 #, c-format
 msgid "seekey: compositor %s\n"
 msgstr "seekey：合成器 %s\n"
 
-#: src/main.c:534
+#: src/main.c:542
 msgid ""
 "  hint: KWinFT (KDE wlroots fork) supports wlr-layer-shell; layer-shell=auto "
 "works well."
@@ -41,11 +41,11 @@ msgstr ""
 "  提示：KWinFT（KDE 的 wlroots 分支）支持 wlr-layer-shell，layer-shell=auto "
 "可正常工作。"
 
-#: src/main.c:536
+#: src/main.c:544
 msgid "  hint: Hyprland supports wlr-layer-shell; layer-shell=auto works well."
 msgstr "  提示：Hyprland 支持 wlr-layer-shell，layer-shell=auto 可正常工作。"
 
-#: src/main.c:537
+#: src/main.c:545
 msgid ""
 "  hint: layer-shell works; window is anchored to the chosen edge and follows "
 "the focused monitor (persisted across sessions)."
@@ -53,23 +53,23 @@ msgstr ""
 "  提示：layer-shell 正常工作，窗口锚定到所选边缘，跟随聚焦的显示器（跨会话记"
 "忆）。"
 
-#: src/main.c:539
+#: src/main.c:547
 msgid "  hint: Sway supports wlr-layer-shell; layer-shell=auto works well."
 msgstr "  提示：Sway 支持 wlr-layer-shell，layer-shell=auto 可正常工作。"
 
-#: src/main.c:540
+#: src/main.c:548
 msgid "  hint: river supports wlr-layer-shell; layer-shell=auto works well."
 msgstr "  提示：river 支持 wlr-layer-shell，layer-shell=auto 可正常工作。"
 
-#: src/main.c:541
+#: src/main.c:549
 msgid "  hint: Wayfire supports wlr-layer-shell; layer-shell=auto works well."
 msgstr "  提示：Wayfire 支持 wlr-layer-shell，layer-shell=auto 可正常工作。"
 
-#: src/main.c:542
+#: src/main.c:550
 msgid "  hint: labwc supports wlr-layer-shell; layer-shell=auto works well."
 msgstr "  提示：labwc 支持 wlr-layer-shell，layer-shell=auto 可正常工作。"
 
-#: src/main.c:543
+#: src/main.c:551
 msgid ""
 "  hint: KWin on Wayland supports layer-shell; install gtk4-layer-shell and "
 "use layer-shell=auto to enable edge anchoring."
@@ -77,7 +77,7 @@ msgstr ""
 "  提示：Wayland 下的 KWin 支持 layer-shell；安装 gtk4-layer-shell 并使用 "
 "layer-shell=auto 即可启用边缘锚定。"
 
-#: src/main.c:545
+#: src/main.c:553
 msgid ""
 "  hint: GNOME does not support layer-shell; fallback window placement is "
 "controlled by the desktop. See the Window Position wiki for limitations."
@@ -85,42 +85,42 @@ msgstr ""
 "  提示：GNOME 不支持 layer-shell，降级窗口的位置由桌面控制。 限制说明见 Wiki "
 "的“窗口位置”页面。"
 
-#: src/main.c:567 src/main.c:691 src/main.c:1004 src/main.c:1016
-#: src/main.c:1037 src/main.c:1047 src/main.c:1057 src/main.c:1073
-#: src/main.c:1088
+#: src/main.c:575 src/main.c:699 src/main.c:1017 src/main.c:1029
+#: src/main.c:1050 src/main.c:1060 src/main.c:1070 src/main.c:1086
+#: src/main.c:1101
 #, c-format
 msgid "seekey: %s\n"
 msgstr "seekey：%s\n"
 
-#: src/main.c:572
+#: src/main.c:580
 msgid ""
 "seekey: no readable keyboard found; waiting for /dev/input devices or "
 "permission changes\n"
 msgstr "seekey：没有找到可读键盘；正在等待 /dev/input 设备或权限发生变化\n"
 
-#: src/main.c:747
+#: src/main.c:755
 #, c-format
 msgid "seekey: saved monitor '%s' not found, using default\n"
 msgstr "seekey：未找到保存的显示器 '%s'，使用默认\n"
 
-#: src/main.c:757
+#: src/main.c:765
 #, c-format
 msgid "seekey: layer-shell required but unavailable: %s\n"
 msgstr "seekey：需要 layer-shell 但不可用：%s\n"
 
-#: src/main.c:759
+#: src/main.c:767
 msgid ""
 "seekey: install gtk4-layer-shell and use a compositor that supports wlr-"
 "layer-shell.\n"
 msgstr ""
 "seekey：请安装 gtk4-layer-shell，并使用支持 wlr-layer-shell 的合成器。\n"
 
-#: src/main.c:766
+#: src/main.c:774
 #, c-format
 msgid "seekey: using fallback window: %s\n"
 msgstr "seekey：使用 fallback 窗口：%s\n"
 
-#: src/main.c:767
+#: src/main.c:775
 msgid ""
 "seekey: NOTE: layer-shell is not active; the compositor controls window "
 "placement.\n"
@@ -139,170 +139,178 @@ msgstr ""
 "seekey：       详见 https://github.com/Nakanomk/Seekey/wiki/Window-"
 "Position。\n"
 
-#: src/main.c:816
+#: src/main.c:829
 msgid ""
 "seekey: input waits for login1 to verify an active, unlocked local session\n"
 msgstr ""
 "seekey：正在等待 login1 确认本地会话处于活动且未锁定状态，确认前不采集输入\n"
 
-#: src/main.c:950
+#: src/main.c:963
 #, c-format
 msgid "seekey: config file not found: %s\n"
 msgstr "seekey：找不到配置文件：%s\n"
 
-#: src/main.c:1008
+#: src/main.c:1021
 #, c-format
 msgid "Wrote config to %s\n"
 msgstr "配置已写入 %s\n"
 
-#: src/main.c:1033
+#: src/main.c:1046
 msgid "seekey: no config file to validate\n"
 msgstr "seekey：没有可校验的配置文件\n"
 
-#: src/main.c:1041
+#: src/main.c:1054
 #, c-format
 msgid "Config OK: %s\n"
 msgstr "配置正确：%s\n"
 
-#: src/main.c:1069
+#: src/main.c:1082
 msgid "seekey: overlay is already running\n"
 msgstr "seekey：按键浮层已经在运行\n"
 
-#: src/main.c:1082
+#: src/main.c:1095
 msgid ""
 "seekey: a configuration preview is active; close the menu before starting "
 "the overlay\n"
 msgstr "seekey：配置预览正在运行；请先关闭菜单再启动按键浮层\n"
 
-#: src/gui.c:472 src/gui.c:815
+#: src/gui.c:475 src/gui.c:819
 msgid "Apply value"
 msgstr "应用此值"
 
-#: src/gui.c:473 src/fuzzel_menu.c:479
+#: src/gui.c:476 src/fuzzel_menu.c:479 src/tui.c:1294
 msgid "Invalid value"
 msgstr "值无效"
 
-#: src/gui.c:543
+#: src/gui.c:552
 msgid "Waiting for overlay confirmation…"
 msgstr "正在等待浮层确认…"
 
-#: src/gui.c:619 src/fuzzel_menu.c:757
+#: src/gui.c:622 src/fuzzel_menu.c:748
 msgid "First launch"
 msgstr "首次启动"
 
-#: src/gui.c:619
+#: src/gui.c:622
 msgid "Choose launcher behavior"
 msgstr "选择桌面入口行为"
 
-#: src/gui.c:621 src/gui.c:837 src/fuzzel_menu.c:696 src/fuzzel_menu.c:749
+#: src/gui.c:624 src/gui.c:841 src/fuzzel_menu.c:690 src/fuzzel_menu.c:740
 msgid "Open the Seekey menu"
 msgstr "打开 Seekey 菜单"
 
-#: src/gui.c:622 src/fuzzel_menu.c:750
+#: src/gui.c:625 src/fuzzel_menu.c:741
 msgid "Recommended"
 msgstr "推荐"
 
-#: src/gui.c:627 src/gui.c:847 src/fuzzel_menu.c:704 src/fuzzel_menu.c:753
+#: src/gui.c:630 src/gui.c:851 src/fuzzel_menu.c:698 src/fuzzel_menu.c:744
 msgid "Start the key overlay directly"
 msgstr "直接启动按键浮层"
 
-#: src/gui.c:639
+#: src/gui.c:642
 msgid "Search actions and settings"
 msgstr "搜索操作和设置"
 
-#: src/gui.c:641 src/fuzzel_menu.c:796
+#: src/gui.c:644 src/fuzzel_menu.c:788
 msgid "Stop key overlay"
 msgstr "关闭按键浮层"
 
-#: src/gui.c:643 src/fuzzel_menu.c:799 src/fuzzel_menu.c:801
+#: src/gui.c:646 src/fuzzel_menu.c:791 src/fuzzel_menu.c:793
 msgid "Start key overlay"
 msgstr "启动按键浮层"
 
-#: src/gui.c:644 src/fuzzel_menu.c:800
+#: src/gui.c:647 src/fuzzel_menu.c:792
 msgid "Save all settings first (including overrides)"
 msgstr "请先保存所有设置（包括单独指定的值）"
 
-#: src/gui.c:648 src/fuzzel_menu.c:808 src/fuzzel_menu.c:810
+#: src/gui.c:651 src/fuzzel_menu.c:800 src/fuzzel_menu.c:802
 msgid "Use Matugen colors"
 msgstr "使用 Matugen 配色"
 
-#: src/gui.c:650
+#: src/gui.c:653
 msgid "colors.json missing"
 msgstr "缺少 colors.json"
 
-#: src/gui.c:652 src/fuzzel_menu.c:809
+#: src/gui.c:655 src/fuzzel_menu.c:801
 msgid "Active"
 msgstr "已启用"
 
-#: src/gui.c:653
+#: src/gui.c:656
 msgid "Available"
 msgstr "可用"
 
-#: src/gui.c:670 src/fuzzel_menu.c:825
+#: src/gui.c:673 src/fuzzel_menu.c:817
 msgid "Not chosen"
 msgstr "尚未选择"
 
-#: src/gui.c:672 src/fuzzel_menu.c:826
+#: src/gui.c:675 src/fuzzel_menu.c:818
 msgid "Menu"
 msgstr "菜单"
 
-#: src/gui.c:673 src/fuzzel_menu.c:827
+#: src/gui.c:676 src/fuzzel_menu.c:819
 msgid "Overlay"
 msgstr "按键浮层"
 
-#: src/gui.c:674 src/gui.c:833 src/fuzzel_menu.c:711 src/fuzzel_menu.c:829
+#: src/gui.c:677 src/gui.c:837 src/fuzzel_menu.c:705 src/fuzzel_menu.c:821
 msgid "Desktop launcher"
 msgstr "桌面启动器"
 
-#: src/gui.c:676 src/fuzzel_menu.c:833
+#: src/gui.c:679 src/gui.c:886 src/fuzzel_menu.c:825
 msgid "Save configuration"
 msgstr "保存配置"
 
-#: src/gui.c:677 src/fuzzel_menu.c:834
+#: src/gui.c:680 src/fuzzel_menu.c:826
 msgid "Unsaved"
 msgstr "未保存"
 
-#: src/gui.c:677 src/fuzzel_menu.c:834
+#: src/gui.c:680 src/fuzzel_menu.c:826
 msgid "Saved"
 msgstr "已保存"
 
-#: src/gui.c:678 src/fuzzel_menu.c:835
+#: src/gui.c:681 src/fuzzel_menu.c:827
 msgid "Reload configuration"
 msgstr "重新加载配置"
 
-#: src/gui.c:690
+#: src/gui.c:693
 msgid "Search settings"
 msgstr "搜索设置"
 
-#: src/gui.c:701 src/gui.c:729 src/gui.c:753 src/gui.c:803 src/gui.c:816
-#: src/gui.c:853 src/fuzzel_menu.c:433 src/fuzzel_menu.c:539
-#: src/fuzzel_menu.c:590 src/fuzzel_menu.c:652 src/fuzzel_menu.c:708
+#: src/gui.c:704 src/gui.c:732 src/gui.c:756 src/gui.c:807 src/gui.c:820
+#: src/gui.c:857 src/gui.c:888 src/fuzzel_menu.c:433 src/fuzzel_menu.c:538
+#: src/fuzzel_menu.c:587 src/fuzzel_menu.c:650 src/fuzzel_menu.c:702
 msgid "← Back"
 msgstr "← 返回"
 
-#: src/gui.c:712 src/gui.c:833
+#: src/gui.c:715 src/gui.c:837 src/gui.c:885
 msgid "Choose a value"
 msgstr "选择一个值"
 
-#: src/gui.c:715 src/fuzzel_menu.c:581
+#: src/gui.c:718 src/fuzzel_menu.c:578
 msgid "Enabled"
 msgstr "启用"
 
-#: src/gui.c:724 src/fuzzel_menu.c:586
+#: src/gui.c:727 src/fuzzel_menu.c:583
 msgid "Disabled"
 msgstr "禁用"
 
-#: src/gui.c:740
+#: src/gui.c:743
 msgid "Search values"
 msgstr "搜索可选值"
 
-#: src/gui.c:786
+#: src/gui.c:789
 msgid "Search installed fonts"
 msgstr "搜索已安装字体"
 
-#: src/gui.c:792
+#: src/gui.c:796
 msgid "System default"
 msgstr "系统默认"
+
+#: src/gui.c:885 src/fuzzel_menu.c:436
+msgid "Unsaved changes"
+msgstr "有未保存的修改"
+
+#: src/gui.c:887 src/fuzzel_menu.c:431
+msgid "Discard changes and quit"
+msgstr "放弃修改并退出"
 
 #: src/fuzzel_menu.c:395
 msgid "Result > "
@@ -312,25 +320,21 @@ msgstr "结果 > "
 msgid "Save changes and quit"
 msgstr "保存并退出"
 
-#: src/fuzzel_menu.c:431
-msgid "Discard changes and quit"
-msgstr "放弃修改并退出"
-
-#: src/fuzzel_menu.c:436
-msgid "Unsaved changes"
-msgstr "有未保存的修改"
-
-#: src/fuzzel_menu.c:836
+#: src/fuzzel_menu.c:828
 msgid "Quit"
 msgstr "退出"
 
-#: src/tui.c:476
+#: src/preview_session.c:264 src/privacy_settings.c:288
+msgid "Config path is too long."
+msgstr "配置文件路径过长。"
+
+#: src/tui.c:488
 msgid ""
 "Use StackLife optics on a supported compositor; otherwise keep the flat "
 "theme."
 msgstr "在支持的合成器上使用 StackLife 的折射效果，否则保留平面主题。"
 
-#: src/tui.c:478
+#: src/tui.c:490
 msgid "Exchange bubble fill and edge without changing stored colors."
 msgstr "交换气泡填充色和边缘色，不改写已保存的颜色。"
 
@@ -343,87 +347,83 @@ msgstr "无法验证浮层进程：%s"
 msgid "The overlay process is no longer verifiable."
 msgstr "已无法验证该浮层进程。"
 
-#: src/privacy_settings.c:112
+#: src/privacy_settings.c:119
 msgid "Cannot verify a local session bus in the overlay's PID namespace."
 msgstr "无法在浮层进程的 PID 命名空间内验证本地会话总线。"
 
-#: src/privacy_settings.c:140
+#: src/privacy_settings.c:147
 msgid "The session bus owner is not the expected overlay process."
 msgstr "持有该会话总线名称的不是预期的浮层进程。"
 
-#: src/privacy_settings.c:158
+#: src/privacy_settings.c:165
 msgid "The running overlay changed during confirmation."
 msgstr "确认期间，正在运行的浮层已变更。"
 
-#: src/privacy_settings.c:211
+#: src/privacy_settings.c:218
 msgid "The overlay is not ready to confirm privacy."
 msgstr "浮层尚未就绪，不能确认隐私模式。"
 
-#: src/privacy_settings.c:217
+#: src/privacy_settings.c:224
 msgid "This overlay cannot confirm its typing privacy mode."
 msgstr "此浮层不支持确认打字隐私模式。"
 
-#: src/privacy_settings.c:236
+#: src/privacy_settings.c:243
 msgid "The overlay did not acknowledge the requested privacy mode."
 msgstr "浮层未确认所请求的隐私模式。"
 
-#: src/privacy_settings.c:246
+#: src/privacy_settings.c:253
 msgid "Restart the overlay to relax privacy."
 msgstr "要放宽隐私模式，请停止并重新启动浮层。"
 
-#: src/privacy_settings.c:254
+#: src/privacy_settings.c:261
 msgid "No running overlay to update."
 msgstr "没有正在运行的浮层需要更新。"
 
-#: src/privacy_settings.c:260
+#: src/privacy_settings.c:267
 msgid "Live typing: masked."
 msgstr "当前浮层已遮盖打字内容。"
 
-#: src/privacy_settings.c:262
+#: src/privacy_settings.c:269
 msgid "Live typing: off."
 msgstr "当前浮层已隐藏普通字符。"
 
-#: src/privacy_settings.c:262
+#: src/privacy_settings.c:269
 msgid "Live typing: off. Restart to relax privacy."
 msgstr "当前浮层仍隐藏普通字符；重启后才能放宽隐私模式。"
 
-#: src/privacy_settings.c:266
+#: src/privacy_settings.c:273
 msgid "Live privacy unconfirmed. Restart the overlay."
 msgstr "未能确认当前浮层的隐私模式，请重新启动浮层。"
 
-#: src/privacy_settings.c:281
-msgid "Config path is too long."
-msgstr "配置文件路径过长。"
-
-#: src/privacy_settings.c:291
+#: src/privacy_settings.c:298
 #, c-format
 msgid "Saved. %s"
 msgstr "已保存。%s"
 
-#: src/privacy_settings.c:296
+#: src/privacy_settings.c:303
 #, c-format
 msgid "Not saved. %s %s"
 msgstr "未保存。%s %s"
 
-#: src/privacy_settings.c:309
+#: src/privacy_settings.c:316
 #, c-format
 msgid "Config file not found: %s. Save it before starting."
 msgstr "找不到配置文件：%s。请先保存，再启动。"
 
-#: src/privacy_settings.c:315
+#: src/privacy_settings.c:322
 msgid "Seekey executable not found."
 msgstr "找不到 Seekey 可执行文件。"
 
-#: src/privacy_settings.c:369
+#: src/privacy_settings.c:376
 msgid "Overlay privacy unconfirmed; restart it. "
 msgstr "未能确认浮层的隐私模式，请重新启动。"
 
-#: src/privacy_settings.c:380
+#: src/privacy_settings.c:387
 msgid ""
 "No mapped overlay confirmed startup. Check the session and configuration."
 msgstr "没有已显示的浮层确认启动。请检查会话和配置。"
 
-#: src/privacy_settings.c:390
+#: src/privacy_settings.c:397
 msgid "No overlay on the session bus."
 msgstr "会话总线上没有运行中的浮层。"
 

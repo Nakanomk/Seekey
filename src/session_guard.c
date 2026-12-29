@@ -1,6 +1,7 @@
 #include "session_guard.h"
 
 #include <gio/gio.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 #define LOGIN "org.freedesktop.login1"
@@ -21,13 +22,14 @@ struct SeekeySessionGuard {
   guint owner_watch, manager_signals, session_signals, retry;
   gulong closed_handler;
   gboolean disposed, sleeping;
+  gboolean local_wayland, via_display;
   /* lock_requested belongs to the pinned session, not this connection.
    * Release evidence (Unlock or a true LockedHint) is valid only for the
    * current session object on the current owner and bus. */
   gboolean lock_requested, release_evidence;
 };
 
-typedef enum { CONNECT, CALLER, POWER, STATUS } Step;
+typedef enum { CONNECT, CALLER, DISPLAY, POWER, STATUS, SEATS } Step;
 typedef struct {
   SeekeySessionGuard *guard;
   GCancellable *token;
@@ -160,8 +162,10 @@ static void on_signal(GDBusConnection *bus, const char *sender, const char *path
         forget_session(g);
         deny(g);
         retry_later(g);
+      } else if (g->via_display && !g->allowed_seat) {
+        refresh(g); /* The conflicting seat may have gone away. */
       }
-    } else if (g_str_equal(name, "SessionNew") && g->path == NULL) {
+    } else if (g_str_equal(name, "SessionNew") && (!g->path || g->via_display)) {
       refresh(g);
     }
   } else if (!manager && g_str_equal(iface, SESSION) &&
@@ -183,7 +187,7 @@ static void on_signal(GDBusConnection *bus, const char *sender, const char *path
         changed_key(values, invalid, "PreparingForSleep")) {
       refresh(g);
     } else if (!manager && g_str_equal(subject, SESSION)) {
-      static const char *const keys[] = {"Active", "LockedHint", "Remote", "User", "Seat", "Id"};
+      static const char *const keys[] = {"Active", "LockedHint", "Remote", "User", "Seat", "Id", "Type"};
       if (g->lock_requested) {
         gboolean locked;
         if (changed_key(values, invalid, "Id") || changed_key(values, invalid, "User"))
@@ -248,13 +252,53 @@ static gboolean valid_id(const char *id) {
   return valid_component(id) && !g_str_equal(id, "self") && !g_str_equal(id, "auto");
 }
 
+/* GetSession("auto") uses the authenticated sender's owning user, not an
+ * arbitrary session ID. Never switch a previously verified direct login to
+ * this route, or treat a policy error or timeout as a missing session. */
+static gboolean try_display(SeekeySessionGuard *g, GError *error) {
+  if (!g->local_wayland || (g->pinned_id && !g->via_display))
+    return FALSE;
+  g_autofree char *name = g_dbus_error_get_remote_error(error);
+  return g_strcmp0(name, LOGIN ".NoSessionForPID") == 0;
+}
+
+static void grant(SeekeySessionGuard *g, const char *seat) {
+  g->lock_requested = g->release_evidence = FALSE;
+  g->allowed_seat = g_strdup(seat);
+  g->changed(TRUE, g->data);
+}
+
+/* The compositor's UID does not identify a seat. Require the pinned display
+ * in login1's list and reject another seat for that UID, even if inactive.
+ * Seatless entries such as the user manager do not create ambiguity. */
+static void consider_display_seats(SeekeySessionGuard *g, GVariant *sessions) {
+  GVariantIter iter;
+  const char *id, *user, *seat, *path;
+  guint32 uid;
+  const uid_t self = geteuid();
+  gboolean found = FALSE;
+  g_variant_iter_init(&iter, sessions);
+  while (g_variant_iter_next(&iter, "(&su&s&s&o)", &id, &uid, &user, &seat, &path)) {
+    if (uid != self || !*seat)
+      continue;
+    if (!g_str_equal(seat, g->launch_seat))
+      return;
+    if (g_str_equal(id, g->pinned_id) && g_str_equal(path, g->path))
+      found = TRUE;
+  }
+  if (found)
+    grant(g, g->launch_seat);
+}
+
 static void consider_session(SeekeySessionGuard *g, GVariant *props) {
-  const char *id, *seat, *seat_path, *user_path;
+  const char *id, *seat, *seat_path, *user_path, *type;
   guint32 uid;
   gboolean remote, active, locked;
   if (!g_variant_lookup(props, "Id", "&s", &id) || !valid_id(id) ||
       !g_variant_lookup(props, "User", "(u&o)", &uid, &user_path) ||
       uid != getuid() || uid != geteuid() || g_str_equal(user_path, "/") ||
+      (g->via_display && (!g_variant_lookup(props, "Type", "&s", &type) ||
+                          !g_str_equal(type, "wayland"))) ||
       (g->launch_id && !g_str_equal(id, g->launch_id)) ||
       (g->pinned_id && !g_str_equal(id, g->pinned_id))) {
     g->release_evidence = FALSE;
@@ -277,9 +321,13 @@ static void consider_session(SeekeySessionGuard *g, GVariant *props) {
       g_str_equal(seat_path, "/") ||
       (g->launch_seat && !g_str_equal(seat, g->launch_seat)))
     return;
-  g->lock_requested = g->release_evidence = FALSE;
-  g->allowed_seat = g_strdup(seat);
-  g->changed(TRUE, g->data);
+  if (g->via_display) {
+    if (!g->launch_seat)
+      g->launch_seat = g_strdup(seat);
+    run_step(g, SEATS);
+  } else {
+    grant(g, seat);
+  }
 }
 
 static void completed(GObject *source, GAsyncResult *result, gpointer data) {
@@ -296,7 +344,11 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data) {
     goto out; /* Cancelled by a newer signal, owner loss or teardown. */
   g_clear_object(&g->pending);
   if (error != NULL) {
-    if (r->step == CALLER)
+    if (r->step == CALLER && try_display(g, error)) {
+      run_step(g, DISPLAY);
+      goto out;
+    }
+    if (r->step == CALLER || r->step == DISPLAY)
       forget_session(g);
     retry_later(g);
   } else if (r->step == CONNECT) {
@@ -310,8 +362,9 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data) {
       g->owner_watch = g_bus_watch_name_on_connection(g->bus, LOGIN,
           G_BUS_NAME_WATCHER_FLAGS_AUTO_START, appeared, vanished, retain(g), release);
     }
-  } else if (r->step == CALLER) {
+  } else if (r->step == CALLER || r->step == DISPLAY) {
     const char *path;
+    g->via_display = r->step == DISPLAY;
     g_variant_get(reply, "(&o)", &path);
     if (g_strcmp0(g->path, path) != 0) {
       forget_session(g);
@@ -327,6 +380,8 @@ static void completed(GObject *source, GAsyncResult *result, gpointer data) {
         run_step(g, STATUS);
       else if (!g->sleeping)
         retry_later(g); /* A wake notification may precede the updated property. */
+    } else if (r->step == SEATS) {
+      consider_display_seats(g, props);
     } else {
       consider_session(g, props);
     }
@@ -356,6 +411,14 @@ static void run_step(SeekeySessionGuard *g, Step step) {
     method = "GetSessionByPID";
     args = g_variant_new("(u)", 0u);
     type = G_VARIANT_TYPE("(o)");
+  } else if (step == DISPLAY) {
+    method = "GetSession";
+    args = g_variant_new("(s)", "auto");
+    type = G_VARIANT_TYPE("(o)");
+  } else if (step == SEATS) {
+    method = "ListSessions";
+    args = NULL;
+    type = G_VARIANT_TYPE("(a(susso))");
   } else {
     method = step == POWER ? "Get" : "GetAll";
     iface = PROPERTIES;
@@ -370,13 +433,18 @@ static void run_step(SeekeySessionGuard *g, Step step) {
 }
 
 static SeekeySessionGuard *new_guard(const char *address, const char *id,
-                                     const char *seat, SeekeySessionChanged changed,
-                                     gpointer data) {
+                                     const char *seat, int wayland_fd,
+                                     SeekeySessionChanged changed, gpointer data) {
   SeekeySessionGuard *g = g_new0(SeekeySessionGuard, 1);
   g->refs = 1;
   g->changed = changed;
   g->data = data;
   g->address = g_strdup(address);
+  struct ucred peer;
+  socklen_t size = sizeof(peer);
+  g->local_wayland = wayland_fd >= 0 &&
+      getsockopt(wayland_fd, SOL_SOCKET, SO_PEERCRED, &peer, &size) == 0 &&
+      size == sizeof(peer) && peer.pid > 0 && peer.uid == geteuid();
   if (id && *id)
     g->launch_id = g_strdup(id);
   if (seat && *seat)
@@ -386,14 +454,16 @@ static SeekeySessionGuard *new_guard(const char *address, const char *id,
   return g;
 }
 
-SeekeySessionGuard *seekey_session_guard_new(SeekeySessionChanged changed, gpointer data) {
+SeekeySessionGuard *seekey_session_guard_new(int wayland_fd, SeekeySessionChanged changed,
+                                             gpointer data) {
   /* An environment-selected private bus or proxy cannot attest our caller
    * credentials. Respect an unknown override by staying off the bus. */
   const char *override = g_getenv("DBUS_SYSTEM_BUS_ADDRESS");
   const char *address = (!override || g_str_equal(override, SYSTEM_BUS) ||
                          g_str_equal(override, "unix:path=/var/run/dbus/system_bus_socket"))
                             ? SYSTEM_BUS : NULL;
-  return new_guard(address, g_getenv("XDG_SESSION_ID"), g_getenv("XDG_SEAT"), changed, data);
+  return new_guard(address, g_getenv("XDG_SESSION_ID"), g_getenv("XDG_SEAT"),
+                   wayland_fd, changed, data);
 }
 
 const char *seekey_session_guard_get_seat(const SeekeySessionGuard *g) {
@@ -411,9 +481,9 @@ void seekey_session_guard_free(SeekeySessionGuard *g) {
 
 #ifdef SEEKEY_TEST
 SeekeySessionGuard *seekey_session_guard_new_fixture(const char *address, const char *session_id,
-                                                     const char *seat, SeekeySessionChanged changed,
-                                                     gpointer data) {
+                                                     const char *seat, int wayland_fd,
+                                                     SeekeySessionChanged changed, gpointer data) {
   g_return_val_if_fail(address != NULL, NULL);
-  return new_guard(address, session_id, seat, changed, data);
+  return new_guard(address, session_id, seat, wayland_fd, changed, data);
 }
 #endif

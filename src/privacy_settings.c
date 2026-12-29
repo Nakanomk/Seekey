@@ -83,9 +83,10 @@ static gboolean target_alive(const OverlayTarget *target, int wait_ms, GError **
     return FALSE;
 }
 
-/* Numeric bus credentials are local to the broker's PID namespace. Do
- * not compare them with local lock/child PIDs across transports or namespaces. */
-static gboolean local_bus_namespace(GDBusConnection *bus)
+/* A bus PID is meaningful only in the broker's namespace. If procfs hides
+ * that namespace, require the holder's kernel-verified bus binding as well,
+ * even on brokers that supply a live ProcessFD. */
+static gboolean check_bus_peer(GDBusConnection *bus, OverlayTarget *target)
 {
     GIOStream *stream = g_dbus_connection_get_stream(bus);
     if (!G_IS_SOCKET_CONNECTION(stream)) return FALSE;
@@ -98,8 +99,14 @@ static gboolean local_bus_namespace(GDBusConnection *bus)
     char path[64];
     g_snprintf(path, sizeof(path), "/proc/%d/ns/pid", peer.pid);
     struct stat ours, theirs;
-    return stat("/proc/self/ns/pid", &ours) == 0 && stat(path, &theirs) == 0 &&
-           ours.st_dev == theirs.st_dev && ours.st_ino == theirs.st_ino;
+    if (stat("/proc/self/ns/pid", &ours) < 0 || stat(path, &theirs) < 0) {
+        if (errno != EACCES && errno != EPERM && errno != ENOENT) return FALSE;
+        /* F_GETLK reports the PID in our namespace for this exact bus GUID
+         * and unique name. verify_target checks it before any action. */
+        target->needs_bus_binding = TRUE;
+        return TRUE;
+    }
+    return ours.st_dev == theirs.st_dev && ours.st_ino == theirs.st_ino;
 }
 
 /* A bus unique name cannot be reassigned during the life of a connection.
@@ -107,7 +114,7 @@ static gboolean local_bus_namespace(GDBusConnection *bus)
 static gboolean bind_owner(GDBusConnection *bus, const char *owner,
                            OverlayTarget *target, GError **error)
 {
-    if (!local_bus_namespace(bus)) {
+    if (!check_bus_peer(bus, target)) {
         g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
                             _("Cannot verify a local session bus in the overlay's PID namespace."));
         return FALSE;

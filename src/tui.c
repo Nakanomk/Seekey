@@ -89,17 +89,27 @@ guint tui_current_choice_index(const TuiField *field)
     return 0;
 }
 
-static gboolean is_placeholder_ink(const TuiField *field)
+static gboolean is_ink_field(const TuiField *field)
 {
-    return field->string_target == field->ink_config->placeholder_foreground;
+    return field->style_config &&
+           (field->style_slot == SEEKEY_STYLE_FOREGROUND ||
+            field->style_slot == SEEKEY_STYLE_PLACEHOLDER_FOREGROUND);
 }
 
 static void set_field_string(TuiField *field, const char *value)
 {
-    if (field->ink_config)
-        seekey_config_set_ink(field->ink_config, is_placeholder_ink(field), value);
-    else
-        g_strlcpy(field->string_target, value, field->string_size);
+    if (is_ink_field(field)) {
+        seekey_config_set_ink(field->style_config,
+                              field->style_slot == SEEKEY_STYLE_PLACEHOLDER_FOREGROUND,
+                              value);
+        return;
+    }
+    g_strlcpy(field->string_target, value, field->string_size);
+    if (field->style_config) {
+        /* A literal matching today's palette is still an explicit edit. */
+        field->style_config->matugen_raw_values[field->style_slot][0] = '\0';
+        field->style_config->matugen_resolved_values[field->style_slot][0] = '\0';
+    }
 }
 
 void tui_field_value(const TuiField *field, char *buffer, gsize size)
@@ -115,17 +125,17 @@ void tui_field_value(const TuiField *field, char *buffer, gsize size)
         g_strlcpy(buffer, *field->bool_target ? "yes" : "no", size);
         break;
     case TUI_COLOR:
-        if (field->ink_config) {
-            gboolean idle = is_placeholder_ink(field);
-            g_strlcpy(buffer, seekey_config_uses_theme_ink(field->ink_config, idle) ? "auto" :
-                      seekey_config_ink_source(field->ink_config, idle), size);
-            break;
-        }
-        G_GNUC_FALLTHROUGH;
     case TUI_STRING:
-    case TUI_CHOICE:
-        g_strlcpy(buffer, field->string_target, size);
+    case TUI_CHOICE: {
+        const char *value = field->string_target;
+        if (is_ink_field(field) && seekey_config_uses_theme_ink(
+                field->style_config, field->style_slot == SEEKEY_STYLE_PLACEHOLDER_FOREGROUND))
+            value = "auto";
+        else if (field->style_config)
+            value = seekey_config_style_source(field->style_config, field->style_slot);
+        g_strlcpy(buffer, value, size);
         break;
+    }
     }
 }
 
@@ -274,7 +284,9 @@ gboolean tui_field_input_valid(const TuiField *field, const char *value)
 
     if (field->type == TUI_UINT) {
         if (field->max_name && g_str_equal(value, field->max_name)) return TRUE;
-        if (value[0] == '\0') return FALSE;
+        /* strtoull accepts a minus sign and negates modulo 2^64. */
+        while (g_ascii_isspace(*value)) value++;
+        if (*value == '\0' || *value == '-') return FALSE;
         errno = 0;
         char *end = NULL;
         guint64 parsed = g_ascii_strtoull(value, &end, 10);
@@ -286,23 +298,28 @@ gboolean tui_field_input_valid(const TuiField *field, const char *value)
         return FALSE;
     }
     if (field->string_target == NULL || field->string_size == 0 ||
-        strlen(value) >= field->string_size) {
+        strlen(value) >= field->string_size || !g_utf8_validate(value, -1, NULL)) {
         return FALSE;
     }
-    return field->type != TUI_COLOR || (field->ink_config && g_str_equal(value, "auto")) ||
+    if (field->type == TUI_STRING)
+        return *value != '\0' || g_strcmp0(field->label, "font-family") != 0;
+    return (is_ink_field(field) && g_str_equal(value, "auto")) ||
            tui_color_value_valid(value);
 }
 
-void tui_field_apply_input(TuiField *field, const char *value)
+gboolean tui_field_apply_input(TuiField *field, const char *value)
 {
-    if (!tui_field_input_valid(field, value)) return;
+    if (!tui_field_input_valid(field, value)) return FALSE;
 
     if (field->type == TUI_UINT) {
         *field->uint_target = field->max_name && g_str_equal(value, field->max_name)
                               ? field->max : (guint)g_ascii_strtoull(value, NULL, 10);
     } else {
         set_field_string(field, value);
+        /* Match the validation parser; Matugen requires an exact prefix. */
+        if (field->type == TUI_COLOR) g_strstrip(field->string_target);
     }
+    return TRUE;
 }
 
 void tui_reset_field(TuiField *field)
@@ -317,7 +334,7 @@ void tui_reset_field(TuiField *field)
     case TUI_STRING:
     case TUI_CHOICE:
     case TUI_COLOR:
-        set_field_string(field, field->ink_config ? NULL : field->default_string);
+        set_field_string(field, is_ink_field(field) ? NULL : field->default_string);
         break;
     }
 }
@@ -383,16 +400,11 @@ void tui_build_fields(TuiField *out, size_t *out_count, SeekeyConfig *config)
                    sizeof(f[i].default_string));                     \
          i++; } while (0)
 
-#define COLOR_FIELD(GROUP, LABEL, HELP, HINT, TARGET)                 \
-    do { f[i] = (TuiField){0};                                       \
-         f[i].label = (LABEL); f[i].help = (HELP);                   \
-         f[i].input_hint = (HINT);                                   \
-         f[i].type = TUI_COLOR; f[i].group = (GROUP);                \
-         f[i].string_target = config->TARGET;                        \
-         f[i].string_size = sizeof(config->TARGET);                  \
-         g_strlcpy(f[i].default_string, defaults.TARGET,              \
-                   sizeof(f[i].default_string));                     \
-         i++; } while (0)
+#define STYLE_FIELD(GROUP, LABEL, HELP, HINT, TARGET, SLOT, TYPE)    \
+    do { STRING_FIELD(GROUP, LABEL, HELP, HINT, TARGET);             \
+         f[i - 1].type = (TYPE);                                    \
+         f[i - 1].style_config = config;                             \
+         f[i - 1].style_slot = (SLOT); } while (0)
 
     /* --- General: timing, behaviour, layer-shell, theme --- */
     UINT_FIELD(TUI_GROUP_GENERAL, "duration-ms", "How long key bubbles stay visible.",
@@ -485,38 +497,38 @@ void tui_build_fields(TuiField *out, size_t *out_count, SeekeyConfig *config)
                  "inherit, or a font family such as JetBrains Mono",
                  key_font_family);
 
-    COLOR_FIELD(TUI_GROUP_APPEARANCE, "foreground", "Text color: auto follows the bubble fill.",
-                 "auto, a GTK CSS color, or @matugen:role", foreground);
-    f[i - 1].ink_config = config;
-    COLOR_FIELD(TUI_GROUP_APPEARANCE, "background", "Key-bubble fill (edge when swapped).",
-                 "GTK CSS: #rrggbb, named, rgba(...), alpha(...), or @matugen:role",
-                 background);
-    COLOR_FIELD(TUI_GROUP_APPEARANCE, "border-color", "Key-bubble edge (fill when swapped).",
-                 "GTK CSS: #rrggbb, named, rgba(...), alpha(...), or @matugen:role",
-                 border_color);
-    STRING_FIELD(TUI_GROUP_APPEARANCE, "shadow", "GTK CSS box-shadow.",
-                 "GTK CSS box-shadow, e.g. '0 7px 22px rgba(0,0,0,0.30)'",
-                 shadow);
+    STYLE_FIELD(TUI_GROUP_APPEARANCE, "foreground", "Text color: auto follows the bubble fill.",
+                "auto, a GTK CSS color, or @matugen:role",
+                foreground, SEEKEY_STYLE_FOREGROUND, TUI_COLOR);
+    STYLE_FIELD(TUI_GROUP_APPEARANCE, "background", "Key-bubble fill (edge when swapped).",
+                "GTK CSS: #rrggbb, named, rgba(...), alpha(...), or @matugen:role",
+                background, SEEKEY_STYLE_BACKGROUND, TUI_COLOR);
+    STYLE_FIELD(TUI_GROUP_APPEARANCE, "border-color", "Key-bubble edge (fill when swapped).",
+                "GTK CSS: #rrggbb, named, rgba(...), alpha(...), or @matugen:role",
+                border_color, SEEKEY_STYLE_BORDER_COLOR, TUI_COLOR);
+    STYLE_FIELD(TUI_GROUP_APPEARANCE, "shadow", "GTK CSS box-shadow.",
+                "GTK CSS box-shadow, e.g. '0 7px 22px rgba(0,0,0,0.30)'",
+                shadow, SEEKEY_STYLE_SHADOW, TUI_STRING);
 
     /* --- Placeholder: idle bubble text + colors --- */
     STRING_FIELD(TUI_GROUP_PLACEHOLDER, "placeholder-text", "Startup placeholder text.",
                  "Any short text shown when no keys are pressed",
                  placeholder_text);
-    COLOR_FIELD(TUI_GROUP_PLACEHOLDER, "placeholder-foreground", "Text color: auto follows the placeholder fill.",
-                 "auto, a GTK CSS color, or @matugen:role", placeholder_foreground);
-    f[i - 1].ink_config = config;
-    COLOR_FIELD(TUI_GROUP_PLACEHOLDER, "placeholder-background", "Placeholder fill (edge when swapped).",
-                 "GTK CSS: #rrggbb, named, rgba(...), alpha(...), or @matugen:role",
-                placeholder_background);
-    COLOR_FIELD(TUI_GROUP_PLACEHOLDER, "placeholder-border-color", "Placeholder edge (fill when swapped).",
-                 "GTK CSS: #rrggbb, named, rgba(...), alpha(...), or @matugen:role",
-                placeholder_border_color);
+    STYLE_FIELD(TUI_GROUP_PLACEHOLDER, "placeholder-foreground", "Text color: auto follows the placeholder fill.",
+                "auto, a GTK CSS color, or @matugen:role",
+                placeholder_foreground, SEEKEY_STYLE_PLACEHOLDER_FOREGROUND, TUI_COLOR);
+    STYLE_FIELD(TUI_GROUP_PLACEHOLDER, "placeholder-background", "Placeholder fill (edge when swapped).",
+                "GTK CSS: #rrggbb, named, rgba(...), alpha(...), or @matugen:role",
+                placeholder_background, SEEKEY_STYLE_PLACEHOLDER_BACKGROUND, TUI_COLOR);
+    STYLE_FIELD(TUI_GROUP_PLACEHOLDER, "placeholder-border-color", "Placeholder edge (fill when swapped).",
+                "GTK CSS: #rrggbb, named, rgba(...), alpha(...), or @matugen:role",
+                placeholder_border_color, SEEKEY_STYLE_PLACEHOLDER_BORDER_COLOR, TUI_COLOR);
 
 #undef UINT_FIELD
 #undef BOOL_FIELD
 #undef CHOICE_FIELD
 #undef STRING_FIELD
-#undef COLOR_FIELD
+#undef STYLE_FIELD
 
     *out_count = i;
     g_assert(i == TUI_FIELD_COUNT);
@@ -634,47 +646,12 @@ static gboolean tui_prompt_string(const char *label, const char *hint,
         mvprintw(row, 0, "%s\n  New value (Enter=keep \"%s\"): ",
                  label, current ? current : "");
     }
-    char buf[512] = {0};
-    gsize input_size = MIN(sizeof(buf), out_size);
-    if (input_size == 0) {
-        noecho();
-        curs_set(0);
-        return FALSE;
-    }
-    getnstr(buf, (int)input_size - 1);
+    /* Read beyond the field capacity so validation sees an oversized
+     * entry instead of silently accepting its truncated prefix. */
+    int result = getnstr(out, (int)out_size - 1);
     noecho();
     curs_set(0);
-    if (buf[0] == '\0') {
-        return FALSE;
-    }
-    g_strlcpy(out, buf, out_size);
-    return TRUE;
-}
-
-static gboolean tui_prompt_color(const char *label, const char *hint,
-                                 const char *current,
-                                 char *out, gsize out_size)
-{
-    echo();
-    curs_set(1);
-    int row = LINES - 4;
-    move(row, 0); clrtoeol();
-    if (hint != NULL && hint[0]) {
-        mvprintw(row, 0, "%s\n  %s\n  GTK CSS color (current %s): ",
-                 label, hint, current ? current : "");
-    } else {
-        mvprintw(row, 0, "%s\n  GTK CSS color (current %s): ",
-                 label, current ? current : "");
-    }
-    char buf[256] = {0};
-    getnstr(buf, (int)sizeof(buf) - 1);
-    noecho();
-    curs_set(0);
-    if (buf[0] == '\0') {
-        return FALSE;
-    }
-    g_strlcpy(out, buf, out_size);
-    return TRUE;
+    return result == OK && out[0] != '\0';
 }
 
 static gboolean tui_choice_picker(TuiState *st, TuiField *field)
@@ -717,7 +694,7 @@ static gboolean tui_choice_picker(TuiState *st, TuiField *field)
         case '\n': case '\r': case KEY_ENTER:
             g_strlcpy(field->string_target, choices[sel], field->string_size);
             picked = TRUE; done = TRUE; break;
-        case 27: case 'q':
+        case ERR: case 27: case 'q':
             done = TRUE; break;
         default:
             break;
@@ -816,7 +793,7 @@ static gboolean tui_theme_picker(TuiState *st, SeekeyConfig *config)
             picked = TRUE; done = TRUE;
             break;
         }
-        case 27: case 'q':
+        case ERR: case 27: case 'q':
             done = TRUE; break;
         default:
             break;
@@ -895,13 +872,11 @@ static gboolean tui_color_picker(TuiState *st, TuiField *field)
         case KEY_RIGHT: case 'l':
             sel_col = (sel_col + 1) % TUI_PALETTE_COLS; break;
         case 'c': case 'C': {
-            char new_color[64];
+            char new_color[256];
             tui_field_value(field, new_color, sizeof(new_color));
-            if (tui_prompt_color(field->label, field->input_hint,
-                                 new_color,
-                                 new_color, sizeof(new_color))) {
-                if (tui_field_input_valid(field, new_color)) {
-                    set_field_string(field, new_color);
+            if (tui_prompt_string(field->label, field->input_hint,
+                                  new_color, sizeof(new_color), new_color)) {
+                if (tui_field_apply_input(field, new_color)) {
                     picked = TRUE;
                     done = TRUE;
                 } else {
@@ -916,7 +891,7 @@ static gboolean tui_color_picker(TuiState *st, TuiField *field)
             set_field_string(field, TUI_PALETTE[cur].hex);
             picked = TRUE; done = TRUE;
             break;
-        case 27: case 'q':
+        case ERR: case 27: case 'q':
             done = TRUE; break;
         default:
             break;
@@ -1092,7 +1067,7 @@ static void tui_redraw(TuiState *st)
     refresh();
 }
 
-static gboolean tui_ask_yn(const char *question)
+static char tui_ask_yn(const char *question)
 {
     echo();
     curs_set(1);
@@ -1100,11 +1075,10 @@ static gboolean tui_ask_yn(const char *question)
     move(row, 0); clrtoeol();
     mvprintw(row, 0, "%s [y/n]: ", question);
     char buf[8] = {0};
-    getnstr(buf, (int)sizeof(buf) - 1);
+    int result = getnstr(buf, (int)sizeof(buf) - 1);
     noecho();
     curs_set(0);
-    char c = buf[0];
-    return c == 'y' || c == 'Y';
+    return result == OK ? g_ascii_tolower(buf[0]) : '\0';
 }
 
 static gboolean tui_save(TuiState *st, const char *save_as)
@@ -1121,12 +1095,10 @@ static gboolean tui_save(TuiState *st, const char *save_as)
 
 static void tui_save_as(TuiState *st)
 {
-    char path[512];
-    g_strlcpy(path, st->config->config_path[0] ? st->config->config_path
-                                              : "seekey.ini",
-              sizeof(path));
+    char path[sizeof(st->config->config_path) + 1];
+    const char *current = st->config->config_path[0] ? st->config->config_path : "seekey.ini";
     if (!tui_prompt_string("Save as", "Path to the new ini file",
-                           path, sizeof(path), path)) {
+                           path, sizeof(path), current)) {
         return;
     }
     tui_save(st, path);
@@ -1214,8 +1186,12 @@ gboolean seekey_tui_run(SeekeyConfig *config, GError **error)
         }
         tui_redraw(&st);
         if (st.status_ttl > 0) st.status_ttl--;
+        errno = 0;
         int ch = getch();
         switch (ch) {
+        case ERR:
+            if (errno != EINTR) st.running = FALSE;
+            break;
         case KEY_UP: case 'k': {
             /* Move selection up within the current group. */
             int indices[TUI_FIELD_COUNT];
@@ -1311,11 +1287,11 @@ gboolean seekey_tui_run(SeekeyConfig *config, GError **error)
             case TUI_UINT: {
                 char current[512], value[512];
                 tui_field_value(f, current, sizeof(current));
-                gsize limit = f->type == TUI_UINT ? sizeof(value) : MIN(f->string_size, sizeof(value));
-                if (tui_prompt_string(f->label, f->input_hint, value, limit, current) &&
-                    tui_field_input_valid(f, value)) {
-                    tui_field_apply_input(f, value);
-                    st.dirty = TRUE;
+                if (tui_prompt_string(f->label, f->input_hint, value, sizeof(value), current)) {
+                    if (tui_field_apply_input(f, value))
+                        st.dirty = TRUE;
+                    else
+                        tui_set_status(&st, "%s", _("Invalid value"));
                 }
                 break;
             }
@@ -1333,12 +1309,12 @@ gboolean seekey_tui_run(SeekeyConfig *config, GError **error)
             break;
         }
         case 'R':
-            if (tui_ask_yn("Reset ALL fields to defaults?")) {
+            if (tui_ask_yn("Reset ALL fields to defaults?") == 'y') {
                 tui_reset_all(&st);
             }
             break;
         case 'L':
-            if (!st.dirty || tui_ask_yn("Discard current changes and reload?")) {
+            if (!st.dirty || tui_ask_yn("Discard current changes and reload?") == 'y') {
                 tui_reload(&st);
             }
             break;
@@ -1357,13 +1333,12 @@ gboolean seekey_tui_run(SeekeyConfig *config, GError **error)
             break;
         case 'q': case 'Q': case 27: {
             if (st.dirty) {
-                if (!tui_ask_yn("Save changes before quitting?")) {
-                    /* User chose n (no): discard and quit. */
+                char answer = tui_ask_yn("Save changes before quitting?");
+                if (answer == 'n') {
                     st.running = FALSE;
                     break;
                 }
-                /* User chose y: save first, then quit. */
-                if (!tui_save(&st, NULL)) break;
+                if (answer != 'y' || !tui_save(&st, NULL)) break;
                 endwin();
                 g_print("%s\n", st.status_line);
                 goto finished;

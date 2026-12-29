@@ -5,6 +5,8 @@
 #include <glib/gstdio.h>
 #include <signal.h>
 #include <string.h>
+#include <sys/prctl.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 #define NAME "org.freedesktop.login1"
@@ -27,17 +29,18 @@ static struct {
   GVariant *held_reply;
   SeekeySessionGuard *guard;
   GThread *thread;
-  const char *id, *seat;
+  const char *id, *seat, *type;
   gboolean exists, pid_session, forbidden, active, locked, remote, sleep, omit_lock, hold;
-  gboolean bad_request, bad_callback;
+  gboolean bad_request, bad_callback, other_seat, hold_seats;
   guint32 uid;
-  guint probes, lookups, power_reads, snapshots, grants, revokes;
+  guint probes, lookups, power_reads, snapshots, seat_checks, grants, revokes;
 } f;
 
 static const char xml[] = "<node>"
   "<interface name='" MANAGER "'>"
   "<method name='GetSessionByPID'><arg type='u' direction='in'/><arg type='o' direction='out'/></method>"
   "<method name='GetSession'><arg type='s' direction='in'/><arg type='o' direction='out'/></method>"
+  "<method name='ListSessions'><arg type='a(susso)' direction='out'/></method>"
   "<property name='PreparingForSleep' type='b' access='read'/></interface>"
   "<interface name='" PROPS "'><method name='GetAll'>"
   "<arg type='s' direction='in'/><arg type='a{sv}' direction='out'/></method></interface></node>";
@@ -72,6 +75,7 @@ static void method(GDBusConnection *bus, const char *sender, const char *path,
     GVariantBuilder values;
     g_variant_builder_init(&values, G_VARIANT_TYPE_VARDICT);
     g_variant_builder_add(&values, "{sv}", "Id", g_variant_new_string(f.id));
+    g_variant_builder_add(&values, "{sv}", "Type", g_variant_new_string(f.type));
     g_variant_builder_add(&values, "{sv}", "User", g_variant_new("(uo)", f.uid, ROOT "/user/fixture"));
     g_variant_builder_add(&values, "{sv}", "Seat", g_variant_new("(so)", f.seat, ROOT "/seat/fixture"));
     g_variant_builder_add(&values, "{sv}", "Remote", g_variant_new_boolean(f.remote));
@@ -82,6 +86,26 @@ static void method(GDBusConnection *bus, const char *sender, const char *path,
     ++f.snapshots;
     if (f.hold) {
       f.hold = FALSE;
+      f.held = g_object_ref(inv);
+      f.held_reply = g_variant_ref_sink(reply);
+    } else {
+      g_dbus_method_invocation_return_value(inv, reply);
+    }
+    return;
+  }
+  if (g_str_equal(name, "ListSessions")) {
+    GVariantBuilder sessions;
+    g_variant_builder_init(&sessions, G_VARIANT_TYPE("a(susso)"));
+    g_variant_builder_add(&sessions, "(susso)", "manager", f.uid, "user", "", ROOT "/session/manager");
+    g_variant_builder_add(&sessions, "(susso)", "unrelated", f.uid + 1u, "other", "seat2", ROOT "/session/unrelated");
+    if (f.exists)
+      g_variant_builder_add(&sessions, "(susso)", f.id, f.uid, "user", f.seat, PATH);
+    if (f.other_seat)
+      g_variant_builder_add(&sessions, "(susso)", "other", f.uid, "user", "seat1", ROOT "/session/other");
+    ++f.seat_checks;
+    GVariant *reply = g_variant_new("(a(susso))", &sessions);
+    if (f.hold_seats) {
+      f.hold_seats = FALSE;
       f.held = g_object_ref(inv);
       f.held_reply = g_variant_ref_sink(reply);
     } else {
@@ -104,7 +128,7 @@ static void method(GDBusConnection *bus, const char *sender, const char *path,
   } else {
     const char *id;
     g_variant_get(args, "(&s)", &id);
-    if (!g_str_equal(id, ID) || !g_str_equal(name, "GetSession"))
+    if (!g_str_equal(id, "auto") || !g_str_equal(name, "GetSession"))
       f.bad_request = TRUE;
     ++f.lookups;
   }
@@ -123,9 +147,17 @@ static GVariant *manager_property(GDBusConnection *bus, const char *sender, cons
   return g_variant_new_boolean(f.sleep);
 }
 
+static void guard_bus_lifetime(gpointer parent) {
+  /* A crashed runner cannot call stop_bus(). Cover death before prctl too. */
+  if (prctl(PR_SET_PDEATHSIG, SIGTERM) < 0 || getppid() != GPOINTER_TO_INT(parent))
+    _exit(1);
+}
+
 static void start_bus(void) {
   GError *error = NULL;
-  f.daemon = g_subprocess_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE, &error, "dbus-daemon",
+  g_autoptr(GSubprocessLauncher) launcher = g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE);
+  g_subprocess_launcher_set_child_setup(launcher, guard_bus_lifetime, GINT_TO_POINTER(getpid()), NULL);
+  f.daemon = g_subprocess_launcher_spawn(launcher, &error, "dbus-daemon",
       "--nofork", "--nopidfile", "--print-address=1", f.config, NULL);
   TEST_ASSERT_NOT_NULL_MESSAGE(f.daemon, error ? error->message : "private bus failed");
   GDataInputStream *lines = g_data_input_stream_new(g_subprocess_get_stdout_pipe(f.daemon));
@@ -168,6 +200,7 @@ static void setup_fixture(void) {
   f.exists = f.pid_session = f.active = TRUE;
   f.id = ID;
   f.seat = SEAT;
+  f.type = "wayland";
   f.uid = getuid();
   f.node = g_dbus_node_info_new_for_xml(xml, NULL);
   f.dir = g_dir_make_tmp("seekey-guard-XXXXXX", NULL);
@@ -187,8 +220,15 @@ static void setup_fixture(void) {
   start_service();
 }
 
-static void start_guard(const char *id, const char *seat) {
-  f.guard = seekey_session_guard_new_fixture(f.address, id, seat, changed, &f);
+static void start_guard(const char *id, const char *seat, gboolean wayland) {
+  int pair[2] = {-1, -1};
+  if (wayland)
+    TEST_ASSERT_EQUAL_INT(0, socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair));
+  f.guard = seekey_session_guard_new_fixture(f.address, id, seat, pair[0], changed, &f);
+  if (wayland) {
+    close(pair[0]);
+    close(pair[1]);
+  }
   TEST_ASSERT_NULL(seekey_session_guard_get_seat(f.guard));
   TEST_ASSERT_EQUAL_UINT(0, f.grants);
 }
@@ -246,8 +286,8 @@ static void change_and_read(const char *key) {
 
 static void test_missing_session_then_only_verified_transitions(void) {
   setup_fixture();
-  f.pid_session = FALSE; /* The hinted active session exists, but isn't ours. */
-  start_guard(ID, SEAT);
+  f.pid_session = FALSE; /* A hint without a Wayland connection isn't a grant. */
+  start_guard(ID, SEAT, FALSE);
   own_name(TRUE);
   AWAIT(f.probes >= 2 || f.grants != 0);
   TEST_ASSERT_EQUAL_UINT(0, f.lookups);
@@ -290,9 +330,9 @@ static void test_missing_session_then_only_verified_transitions(void) {
 static void test_caller_requires_matching_session_and_seat(void) {
   setup_fixture();
   f.forbidden = TRUE;
-  start_guard(ID, SEAT);
+  start_guard(ID, SEAT, TRUE);
   own_name(TRUE);
-  AWAIT(f.probes == 1);
+  AWAIT(f.probes >= 2 || f.lookups != 0);
   f.forbidden = FALSE;
   f.id = "other";
   emit(ROOT, MANAGER, "SessionNew", g_variant_new("(so)", ID, PATH));
@@ -317,10 +357,131 @@ static void test_caller_requires_matching_session_and_seat(void) {
   TEST_ASSERT_FALSE(f.bad_request || f.bad_callback);
 }
 
+static void test_wayland_user_service_tracks_the_verified_display(void) {
+  setup_fixture();
+  f.pid_session = FALSE; /* niri-session spawns apps under user@.service. */
+  start_guard(NULL, NULL, TRUE);
+  own_name(TRUE);
+  AWAIT(f.grants == 1);
+  TEST_ASSERT_EQUAL_UINT(1, f.lookups);
+  TEST_ASSERT_EQUAL_STRING(SEAT, seekey_session_guard_get_seat(f.guard));
+
+  emit(PATH, SESSION, "Lock", NULL);
+  AWAIT(f.revokes == 1 && f.snapshots == 2);
+  change_and_read("Active"); /* An old false hint cannot undo Lock. */
+  f.locked = TRUE;
+  change_and_read("LockedHint");
+  f.locked = FALSE;
+  change_and_read("LockedHint");
+  AWAIT(f.grants == 2);
+
+  f.type = "tty";
+  change_and_read("Type");
+  f.type = "wayland";
+  f.seat = "seatOther";
+  change_and_read("Seat");
+  f.seat = SEAT;
+  f.id = "replacement";
+  change_and_read("Id");
+  f.id = ID;
+  change_and_read("Id");
+  AWAIT(f.grants == 3);
+  TEST_ASSERT_EQUAL_UINT(2, f.revokes);
+  f.exists = FALSE;
+  emit(ROOT, MANAGER, "SessionRemoved", g_variant_new("(so)", ID, PATH));
+  AWAIT(f.revokes == 3);
+  TEST_ASSERT_FALSE(f.bad_request || f.bad_callback);
+}
+
+static void test_display_requires_one_seat_for_the_user(void) {
+  setup_fixture();
+  f.pid_session = FALSE;
+  f.other_seat = TRUE;
+  start_guard(NULL, NULL, TRUE);
+  own_name(TRUE);
+  AWAIT(f.seat_checks == 1);
+  f.other_seat = FALSE;
+  emit(ROOT, MANAGER, "SessionRemoved", g_variant_new("(so)", "other", ROOT "/session/other"));
+  AWAIT(f.grants == 1 && f.seat_checks == 2);
+  TEST_ASSERT_EQUAL_UINT(0, f.revokes);
+
+  f.other_seat = TRUE;
+  emit(ROOT, MANAGER, "SessionNew", g_variant_new("(so)", "other", ROOT "/session/other"));
+  AWAIT(f.revokes == 1 && f.seat_checks == 3);
+  f.other_seat = FALSE;
+  emit(ROOT, MANAGER, "SessionRemoved", g_variant_new("(so)", "other", ROOT "/session/other"));
+  AWAIT(f.grants == 2 && f.seat_checks == 4);
+  TEST_ASSERT_EQUAL_UINT(1, f.revokes);
+  TEST_ASSERT_FALSE(f.bad_request || f.bad_callback);
+}
+
+static void test_lock_cancels_pending_display_seat_grant(void) {
+  setup_fixture();
+  f.pid_session = FALSE;
+  f.hold_seats = TRUE;
+  start_guard(NULL, NULL, TRUE);
+  own_name(TRUE);
+  AWAIT(f.held != NULL);
+  emit(PATH, SESSION, "Lock", NULL);
+  AWAIT(f.snapshots == 2);
+  answer_held(); /* An eligible seat, but from before the lock request. */
+  change_and_read("Active");
+  emit(PATH, SESSION, "Unlock", NULL);
+  AWAIT(f.grants == 1 && f.seat_checks == 2);
+  TEST_ASSERT_EQUAL_UINT(0, f.revokes);
+  TEST_ASSERT_FALSE(f.bad_request || f.bad_callback);
+}
+
+static void test_direct_login_cannot_switch_to_display_on_pid_loss(void) {
+  setup_fixture();
+  start_guard(NULL, NULL, TRUE);
+  own_name(TRUE);
+  AWAIT(f.grants == 1);
+  f.pid_session = FALSE;
+  invalidate("Active");
+  AWAIT(f.revokes == 1 && f.probes >= 2);
+  /* The same active login would be eligible via GetSession("auto"). */
+  emit(ROOT, MANAGER, "SessionNew", g_variant_new("(so)", ID, PATH));
+  AWAIT(f.probes >= 3 || f.lookups != 0);
+  TEST_ASSERT_EQUAL_UINT(0, f.lookups);
+  TEST_ASSERT_EQUAL_UINT(1, f.grants);
+  TEST_ASSERT_NULL(seekey_session_guard_get_seat(f.guard));
+  TEST_ASSERT_FALSE(f.bad_request || f.bad_callback);
+}
+
+static void test_display_cannot_override_hints_or_login_state(void) {
+  setup_fixture();
+  f.pid_session = FALSE;
+  f.id = "other";
+  start_guard(ID, SEAT, TRUE);
+  own_name(TRUE);
+  AWAIT(f.snapshots == 1);
+  f.id = ID;
+  f.seat = "seatOther";
+  change_and_read("Id");
+  f.seat = SEAT;
+  f.uid++;
+  change_and_read("Seat");
+  f.uid = getuid();
+  f.remote = TRUE;
+  change_and_read("User");
+  f.remote = FALSE;
+  f.active = FALSE;
+  change_and_read("Remote");
+  f.active = TRUE;
+  f.locked = TRUE;
+  change_and_read("Active");
+  f.locked = FALSE;
+  change_and_read("LockedHint");
+  AWAIT(f.grants == 1);
+  TEST_ASSERT_EQUAL_UINT(0, f.revokes);
+  TEST_ASSERT_FALSE(f.bad_request || f.bad_callback);
+}
+
 static void test_sleep_and_unlock_requests_require_fresh_properties(void) {
   setup_fixture();
   f.sleep = TRUE;
-  start_guard(NULL, NULL);
+  start_guard(NULL, NULL, FALSE);
   own_name(TRUE);
   AWAIT(f.probes == 1);
   /* Round trip a property read before announcing wake: an already sleeping
@@ -345,7 +506,7 @@ static void test_sleep_and_unlock_requests_require_fresh_properties(void) {
 static void test_stale_snapshots_owner_loss_and_bus_recovery(void) {
   setup_fixture();
   f.hold = TRUE;
-  start_guard(NULL, NULL);
+  start_guard(NULL, NULL, FALSE);
   own_name(TRUE);
   AWAIT(f.held != NULL);
   f.omit_lock = TRUE;
@@ -424,6 +585,16 @@ int run_session_guard_tests(void) {
   RUN_TEST(test_missing_session_then_only_verified_transitions);
   cleanup_fixture();
   RUN_TEST(test_caller_requires_matching_session_and_seat);
+  cleanup_fixture();
+  RUN_TEST(test_wayland_user_service_tracks_the_verified_display);
+  cleanup_fixture();
+  RUN_TEST(test_display_requires_one_seat_for_the_user);
+  cleanup_fixture();
+  RUN_TEST(test_lock_cancels_pending_display_seat_grant);
+  cleanup_fixture();
+  RUN_TEST(test_direct_login_cannot_switch_to_display_on_pid_loss);
+  cleanup_fixture();
+  RUN_TEST(test_display_cannot_override_hints_or_login_state);
   cleanup_fixture();
   RUN_TEST(test_sleep_and_unlock_requests_require_fresh_properties);
   cleanup_fixture();

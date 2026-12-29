@@ -15,6 +15,8 @@ from PIL import Image, ImageChops
 scratch = Path(os.environ['XDG_RUNTIME_DIR']).parent
 root = Path(__file__).resolve().parents[1]
 # Do not connect a capture or an input test to an inherited desktop socket.
+if not __debug__:
+    raise RuntimeError('The isolated pixel test requires Python assertions enabled')
 assert not Path('/dev/input').exists()
 assert Path(os.environ['XDG_RUNTIME_DIR']).parent == Path(os.environ['TMPDIR'])
 assert Path(os.environ['NIRI_SOCKET']).parent == Path(os.environ['XDG_RUNTIME_DIR'])
@@ -89,7 +91,7 @@ def frame():
     return Image.open(BytesIO(subprocess.check_output(['grim', '-t', 'png', '-']))).convert('RGB')
 
 
-def test():
+def test(niri):
     sample = scratch / 'shape.ini'
     sample.write_text('[general]\nmax-items=1\nduration-ms=10000\n[style]\n'
                       'key-min-width=80\nkey-font-px=16\nkey-padding-x=0\nkey-padding-y=6\n'
@@ -121,7 +123,7 @@ def test():
                     print((scratch/'client.log').read_text(), file=sys.stderr)
                     raise
             wait_for(lambda: not any(layer['namespace'] == 'seekey' for layer in json.loads(
-                subprocess.check_output(['niri','msg','-j','layers']))))
+                subprocess.check_output([niri, 'msg', '-j', 'layers']))))
 
         with overlay('--config', str(sample), '--no-liquid-glass'):
             flat = frame()
@@ -266,4 +268,4 @@ def test():
 
 if __name__ == '__main__':
     if sys.argv[1:] == ['donor']: donor()
-    else: test()
+    else: test(sys.argv[1])

@@ -16,6 +16,11 @@ trap 'echo "Installer input test failed at sandbox line $LINENO" >&2' ERR
 printf 'test artifact\n' > seekey
 : > seekey.ini.example
 : > data/bongocat/LICENSE-MIT
+: > data/dev.seekey.desktop
+mkdir -p po locale/{zh_CN,extra}/LC_MESSAGES
+printf 'zh_CN\n' > po/LINGUAS
+printf 'translation\n' > locale/zh_CN/LC_MESSAGES/seekey.mo
+printf 'stale build\n' > locale/extra/LC_MESSAGES/seekey.mo
 mkdir tools
 for tool in make pkg-config gcc xgettext msgmerge msgfmt glib-compile-resources wayland-scanner; do
     ln -s /usr/bin/true "tools/$tool"
@@ -47,13 +52,39 @@ RULE
 for scope in --user --system; do
     prefix=$HOME/.local
     if [[ $scope == --system ]]; then prefix=/usr/local; fi
+    translations=$prefix/share/locale
+    mkdir -p "$translations/extra/LC_MESSAGES"
+    printf 'custom translation\n' > "$translations/extra/LC_MESSAGES/seekey.mo"
     installer "$scope"
     cmp seekey "$prefix/bin/seekey"
+    cmp locale/zh_CN/LC_MESSAGES/seekey.mo "$translations/zh_CN/LC_MESSAGES/seekey.mo"
     [[ -z $(ls -A "$rules") ]]
     printf 'user data\n' > "$prefix/share/seekey/local.ini"
     installer "$scope" --uninstall
     [[ ! -e $prefix/bin/seekey && -f $prefix/share/seekey/local.ini ]]
+    [[ ! -e $translations/zh_CN/LC_MESSAGES/seekey.mo ]]
+    [[ $(<"$translations/extra/LC_MESSAGES/seekey.mo") == 'custom translation' ]]
 done
+
+# A port-managed desktop link must not be replaced, even during an update.
+# Detect the conflict before replacing a regular binary earlier in the list.
+prefix=$HOME/.local
+menu=$prefix/share/applications/dev.seekey.desktop
+printf 'previous binary\n' > "$prefix/bin/seekey"
+ln -s /work/data/dev.seekey.desktop "$menu"
+if installer; then echo "Overwrote linked desktop entry" >&2; exit 1; fi
+[[ $(<"$prefix/bin/seekey") == 'previous binary' ]]
+rm "$prefix/bin/seekey"
+ln -s /missing "$prefix/bin/seekey"
+messages=$prefix/share/locale/zh_CN/LC_MESSAGES
+rmdir "$messages"
+mkdir private
+printf 'private translation\n' > private/seekey.mo
+ln -s /work/private "$messages"
+installer --uninstall
+[[ -L $menu && -L $prefix/bin/seekey && -L $messages ]]
+[[ $(<private/seekey.mo) == 'private translation' ]]
+rm "$menu" "$prefix/bin/seekey" "$messages"
 
 # Exact historical copies: dry-run and --no-input preserve them; ordinary
 # install removes both, while uninstall also recognizes the older 0640 rule.

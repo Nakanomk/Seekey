@@ -323,7 +323,10 @@ static void measure_mapped_row(guint size, const char *path)
         TEST_ASSERT_GREATER_THAN_INT(0, allocated);
         for (guint i = 0; i < G_N_ELEMENTS(codes); i++) {
             GtkWidget *item = row_item(i + 1);
-            expect_mouse(i + 1, codes[i] == BTN_SIDE ? "Btn4" : codes[i] == BTN_EXTRA ? "Tap" : NULL, count);
+            guint displayed = (codes[i] == SEEKEY_SCROLL_UP || codes[i] == SEEKEY_SCROLL_DOWN)
+                                  ? 1 : count;
+            expect_mouse(i + 1, codes[i] == BTN_SIDE ? "Btn4" : codes[i] == BTN_EXTRA ? "Tap" : NULL,
+                         displayed);
             TEST_ASSERT_TRUE(gtk_widget_get_mapped(item));
             int height;
             gtk_widget_measure(item, GTK_ORIENTATION_VERTICAL, -1, NULL, &height, NULL, NULL);
@@ -434,26 +437,41 @@ static void check_split_mouse_run(gboolean aliases)
 static void test_mouse_boundaries(void) { check_split_mouse_run(FALSE); }
 static void test_matching_aliases_do_not_merge(void) { check_split_mouse_run(TRUE); }
 
-static void test_wheel_counts_detents_once_and_saturates(void)
+static void test_vertical_scroll_refreshes_without_count_across_batches(void)
 {
     SeekeyConfig config = overlay_defaults();
     override_mouse(&config, SEEKEY_SCROLL_UP, "Up");
     override_mouse(&config, SEEKEY_SCROLL_DOWN, "Down");
     open_feed(&config);
-    const int detents[] = {3, 2, -1};
+    const int detents[] = {3, 2, -1, -4, 1};
     for (guint i = 0; i < G_N_ELEMENTS(detents); i++) {
         push_event(EV_REL, REL_WHEEL_HI_RES, detents[i] * 120);
         push_event(EV_REL, REL_WHEEL, detents[i]);
         push_event(EV_SYN, SYN_REPORT, 0);
+        drain_feed();
     }
+    TEST_ASSERT_EQUAL_UINT(3, row_size());
+    expect_mouse(0, "Up", 1);
+    expect_mouse(1, "Down", 1);
+    expect_mouse(2, "Up", 1);
+}
+
+static void test_horizontal_wheel_counts_detents_once_and_saturates(void)
+{
+    SeekeyConfig config = overlay_defaults();
+    override_mouse(&config, SEEKEY_SCROLL_LEFT, "Left");
+    override_mouse(&config, SEEKEY_SCROLL_RIGHT, "Right");
+    open_feed(&config);
+    push_event(EV_REL, REL_HWHEEL_HI_RES, 360);
+    push_event(EV_REL, REL_HWHEEL, 3);
+    push_event(EV_REL, REL_HWHEEL, 2);
+    push_event(EV_REL, REL_HWHEEL, G_MININT);
+    drain_feed();
+    push_event(EV_REL, REL_HWHEEL, G_MININT);
     drain_feed();
     TEST_ASSERT_EQUAL_UINT(2, row_size());
-    expect_mouse(0, "Up", 5);
-    expect_mouse(1, "Down", 1);
-    push_event(EV_REL, REL_WHEEL, G_MININT);
-    push_event(EV_REL, REL_WHEEL, G_MININT);
-    drain_feed();
-    expect_mouse(1, "Down", G_MAXUINT);
+    expect_mouse(0, "Right", 5);
+    expect_mouse(1, "Left", G_MAXUINT);
 }
 
 static void test_drag_preserves_both_shortcuts(void)
@@ -964,7 +982,8 @@ static int run_overlay_tests(void)
     RUN_TEST(test_click_run_displays_single_icon_and_count);
     RUN_TEST(test_mouse_boundaries);
     RUN_TEST(test_matching_aliases_do_not_merge);
-    RUN_TEST(test_wheel_counts_detents_once_and_saturates);
+    RUN_TEST(test_vertical_scroll_refreshes_without_count_across_batches);
+    RUN_TEST(test_horizontal_wheel_counts_detents_once_and_saturates);
     RUN_TEST(test_drag_preserves_both_shortcuts);
     RUN_TEST(test_merge_off_ignores_motion_hold_and_wheel_magnitude);
     RUN_TEST(test_mouse_off_does_not_interrupt_keyboard);
@@ -1033,5 +1052,5 @@ int main(int argc, char **argv)
     char *application_argv[] = {argv[0], NULL};
     int status = g_application_run(G_APPLICATION(overlay_app), 1, application_argv);
     g_clear_object(&overlay_app);
-    return status ? status : run.result;
+    return status ? status : (run.result != 0);
 }

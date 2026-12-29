@@ -3,9 +3,11 @@
 #include "privacy_settings.h"
 #include "runtime_lock.h"
 
+#include <errno.h>
 #include <glib/gstdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 /* One private bus, no display or devices. When the real launcher spawns
  * /proc/self/exe, this test executable inspects the actual argv/env with
@@ -13,6 +15,26 @@
 static char *self;
 static char *sandbox;
 static GTestDBus *test_bus;
+
+/* Restrict only the private broker's namespace probe. All credentials,
+ * pidfds, runtime locks and action calls still go through the real kernel/bus. */
+static enum { VISIBLE, HIDDEN, DIFFERENT } peer_namespace;
+
+int __real_stat(const char *path, struct stat *st);
+int __wrap_stat(const char *path, struct stat *st)
+{
+    if (peer_namespace != VISIBLE && g_str_has_prefix(path, "/proc/") &&
+        g_ascii_isdigit(path[6]) && g_str_has_suffix(path, "/ns/pid")) {
+        if (peer_namespace == HIDDEN) {
+            errno = EACCES;
+            return -1;
+        }
+        if (__real_stat("/proc/self/ns/pid", st) < 0) return -1;
+        st->st_ino++;
+        return 0;
+    }
+    return __real_stat(path, st);
+}
 
 static int other_session_editor(void);
 static int delegated_start(void);
@@ -118,7 +140,8 @@ static int serve_fixture(int argc, char **argv)
     g_autoptr(GError) error = NULL;
     g_autoptr(GDBusConnection) bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, &error);
     g_assert_no_error(error);
-    if (fixture.lock) g_assert_true(seekey_runtime_lock_bind_bus(fixture.lock, bus));
+    if (fixture.lock && !(argc == 2 && g_str_equal(argv[1], "--fixture-unbound")))
+        g_assert_true(seekey_runtime_lock_bind_bus(fixture.lock, bus));
     guint export = g_dbus_connection_export_action_group(bus, "/dev/seekey", G_ACTION_GROUP(actions), &error);
     g_assert_no_error(error);
     g_autoptr(GVariant) acquired = g_dbus_connection_call_sync(bus, "org.freedesktop.DBus",
@@ -419,6 +442,44 @@ static void launch(void)
     stop_fixture();
 }
 
+static void restricted_broker_namespace(void)
+{
+    peer_namespace = HIDDEN;
+    SeekeyConfig c;
+    seekey_config_set_defaults(&c);
+    c.explicit_config = TRUE;
+    g_strlcpy(c.config_path, "restricted.ini", sizeof(c.config_path));
+    g_assert_true(g_file_set_contents(c.config_path, "[general]\ntyping-display=full\n", -1, NULL));
+    g_autoptr(GError) error = NULL;
+    g_assert_true(seekey_editor_start_overlay(&c, &error));
+    g_assert_no_error(error);
+    g_strlcpy(c.typing_display, "masked", sizeof(c.typing_display));
+    save_result(&c, NULL, TRUE, "Live typing: masked");
+    stop_fixture();
+
+    /* Even a live, same-UID owner holding the flock must bind this bus. */
+    g_autoptr(GSubprocess) unbound = start_fixture("--fixture-unbound");
+    save_result(&c, NULL, TRUE, "unconfirmed");
+    g_assert_false(seekey_editor_request_stop(&error));
+    g_assert_error(error, G_IO_ERROR, G_IO_ERROR_PENDING);
+    g_subprocess_force_exit(unbound);
+    g_assert_true(g_subprocess_wait(unbound, NULL, NULL));
+    wait_owner(FALSE);
+    peer_namespace = VISIBLE;
+}
+
+static void mismatched_broker_namespace(void)
+{
+    g_autoptr(GSubprocess) child = start_fixture("--fixture-supported");
+    peer_namespace = DIFFERENT;
+    g_autoptr(GError) error = NULL;
+    g_assert_false(seekey_editor_request_stop(&error));
+    g_assert_error(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED);
+    peer_namespace = VISIBLE;
+    stop_fixture();
+    g_assert_true(g_subprocess_wait_check(child, NULL, NULL));
+}
+
 static void clear_tree(const char *path)
 {
     if (g_file_test(path, G_FILE_TEST_IS_SYMLINK)) {
@@ -483,6 +544,8 @@ int main(int argc, char **argv)
     g_test_add_data_func("/privacy/missing-action", "--fixture-legacy", unsupported_receiver);
     g_test_add_data_func("/privacy/ignored-action", "--fixture-ignore", unsupported_receiver);
     g_test_add_func("/privacy/child-start", launch);
+    g_test_add_func("/privacy/restricted-broker-namespace", restricted_broker_namespace);
+    g_test_add_func("/privacy/mismatched-broker-namespace", mismatched_broker_namespace);
     g_test_add_func("/privacy/separate-session-receiver", parallel_sessions);
     g_test_add_func("/privacy/start-requires-direct-child", require_direct_child);
     g_test_add_func("/privacy/release-during-confirmation", require_continuous_holder);

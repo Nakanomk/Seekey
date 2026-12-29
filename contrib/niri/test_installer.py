@@ -24,6 +24,9 @@ class InstallerTest(unittest.TestCase):
         # Isolate Cargo configuration while keeping the invoking user's installed toolchain.
         sandbox_env.setdefault('RUSTUP_HOME', str(Path.home()/'.rustup'))
         sandbox_env['CARGO_HOME'] = str(self.home/'cargo-home')
+        for key in ('CARGO_TARGET_DIR', 'CARGO_BUILD_BUILD_DIR', 'SEEKEY_NIRI_ARCHIVE_CACHE',
+                    'SEEKEY_NIRI_STOCK_VERSION', 'SKIA_BINARIES_URL'):
+            sandbox_env.pop(key, None)
         sandbox_env.update(HOME=str(self.home), XDG_DATA_HOME=str(self.home/'data'), LC_ALL='C',
                            XDG_CONFIG_HOME=str(self.home/'config'), XDG_CACHE_HOME=str(self.home/'cache'))
         env = patch.dict(os.environ, sandbox_env, clear=True)
@@ -72,6 +75,18 @@ class InstallerTest(unittest.TestCase):
         self.assertFalse((self.home/'.local/bin/niri').is_symlink())
         self.assertEqual((self.layout.legacy/'bin/niri').read_text(), 'legacy payload')
         self.assertEqual((self.layout.legacy/'rollback').read_text(), 'legacy recovery')
+
+    def test_adopt_leaves_redirected_legacy_bundle_alone(self):
+        self.legacy()
+        binary_dir = self.layout.legacy/'bin'
+        elsewhere = self.home/'other programs'
+        binary_dir.rename(elsewhere)
+        binary_dir.symlink_to(elsewhere)
+        with self.assertRaisesRegex(inst.Refuse, 'foreign'):
+            self.layout.plan(True)
+        inst.transact(self.layout.plan(True, stock=True))
+        for path, rel in self.layout.public.items():
+            self.assertEqual(os.readlink(path), str(self.layout.legacy/rel))
 
     def test_conflict_mid_activation_restores_preceding_links(self):
         self.legacy()
@@ -287,6 +302,43 @@ class InstallerTest(unittest.TestCase):
             entry.size = len(manifest)
             t.addfile(entry, io.BytesIO(manifest))
         return path, hashlib.sha256(path.read_bytes()).hexdigest()
+
+    def test_archive_cache_refuses_redirected_reads_and_publication(self):
+        rev = 'a' * 40
+        source, sha = self.write_archive(rev, '27.1.0')
+        cache = self.home/'cache'
+        elsewhere = self.home/'elsewhere'
+        elsewhere.mkdir()
+        cache.symlink_to(elsewhere)
+        stage = self.home/'stage'
+        (stage/'src').mkdir(parents=True)
+        with patch.dict(os.environ, SEEKEY_NIRI_ARCHIVE_CACHE=str(cache)):
+            with self.assertRaisesRegex(inst.Refuse, 'Unsafe'):
+                unpack.prepare(stage, source, rev, sha)
+            self.assertEqual(list(elsewhere.iterdir()), [])
+            cache.unlink()
+            cache.mkdir()
+            (cache/f'{sha}.tar.gz').symlink_to(source)
+            with self.assertRaisesRegex(inst.Refuse, 'Unsafe'):
+                unpack.prepare(stage, '-', rev, sha)
+            self.assertFalse((stage/'upstream.tar.gz').exists())
+
+    @unittest.skipIf(os.geteuid() == 0, 'installer intentionally refuses mutation as root')
+    def test_update_rejects_redirected_generation_archive(self):
+        generation = self.select_fixture()
+        rev = self.layout.selected()[1]['revision']
+        archive, sha = self.write_archive(rev, '26.4.0')
+        (generation/'upstream.tar.gz').symlink_to(archive)
+        distro = self.home/'packaged-niri'
+        distro.write_text(f'#!/bin/sh\n[ "$1" = --version ] && echo "niri 26.04 ({rev})"\n')
+        distro.chmod(0o755)
+        failed = subprocess.run(['bash', inst.PORT/'install.sh', 'update', '--stock-bin', distro],
+                                text=True, capture_output=True)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn('Unsafe file', failed.stderr)
+        self.assertEqual(self.layout.current.resolve(), generation)
+        self.assertEqual(os.readlink(generation/'upstream.tar.gz'), str(archive))
+        self.assertEqual(inst.digest(archive), sha)
 
     def test_explicit_and_cached_archives_leave_independent_verified_snapshots(self):
         rev = 'a' * 40

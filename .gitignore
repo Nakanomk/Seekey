@@ -1,6 +1,7 @@
 # Build artifacts
 /seekey
 src/*.o
+src/*.d
 build/
 *.o
 *.a

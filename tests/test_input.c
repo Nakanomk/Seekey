@@ -292,6 +292,36 @@ static void test_bubbles_keep_deferred_shift_and_modifier_combo(void)
     TEST_ASSERT_EQUAL_STRING("Ctrl + Super + Alt + AltGr + Shift + custom", result.last_bubble.combo);
 }
 
+static void test_overlapping_shifts_share_one_deferred_tap(void)
+{
+    SeekeyInput input;
+    InputResult result = {0};
+    initialize_input(&input, &result, "full");
+    g_autoptr(GPtrArray) keyboards = single_keyboard(&input);
+    InputDevice *second = memory_keyboard(&input);
+    input.callback = receive_bubble;
+
+    send_key(&input, KEY_LEFTSHIFT, 1);
+    queue_device_key(&input, second, KEY_RIGHTSHIFT, 1);
+    send_key(&input, KEY_LEFTSHIFT, 0);
+    TEST_ASSERT_EQUAL_UINT(0, result.bubbles);
+    TEST_ASSERT_TRUE(held(&result, KEY_RIGHTSHIFT));
+    queue_device_key(&input, second, KEY_RIGHTSHIFT, 0);
+    flush_dispatches();
+    TEST_ASSERT_EQUAL_UINT(1, result.bubbles);
+    TEST_ASSERT_EQUAL_UINT(KEY_RIGHTSHIFT, result.last_bubble.code);
+
+    send_key(&input, KEY_LEFTSHIFT, 1);
+    send_key(&input, KEY_A, 1);
+    send_key(&input, KEY_A, 0);
+    queue_device_key(&input, second, KEY_LEFTSHIFT, 1);
+    queue_device_key(&input, second, KEY_LEFTSHIFT, 0);
+    send_key(&input, KEY_LEFTSHIFT, 0);
+    TEST_ASSERT_EQUAL_UINT(2, result.bubbles);
+    TEST_ASSERT_EQUAL_UINT(KEY_A, result.last_bubble.code);
+    TEST_ASSERT_TRUE(result.last_bubble.shifted);
+}
+
 static void test_reported_fn_combinations_and_privacy(void)
 {
     SeekeyInput input;
@@ -450,7 +480,7 @@ static void test_wheel_reversal_interrupts_only_its_own_pulse_axis(void)
     TEST_ASSERT_EQUAL_UINT(5, trace.n);
     expect_entry(&trace, 0, SEEKEY_SCROLL_LEFT, 1, -1);
     expect_entry(&trace, 1, SEEKEY_SCROLL_UP, 1, -1);
-    expect_entry(&trace, 2, SEEKEY_SCROLL_DOWN, 3, -1);
+    expect_entry(&trace, 2, SEEKEY_SCROLL_DOWN, 1, -1);
     expect_entry(&trace, 3, SEEKEY_SCROLL_UP, 1, -1);
     expect_entry(&trace, 4, SEEKEY_SCROLL_RIGHT, 1, -1);
 }
@@ -463,13 +493,17 @@ static void test_wheel_ticks_not_duplicate_hires_or_motion(void)
     InputDevice dev = { .dev = libevdev_new() };
     libevdev_enable_event_code(dev.dev, EV_REL, REL_WHEEL, NULL);
     libevdev_enable_event_code(dev.dev, EV_REL, REL_HWHEEL, NULL);
-    raw_mouse(&input, &dev, EV_REL, REL_WHEEL, 3);
 #ifdef REL_WHEEL_HI_RES
     libevdev_enable_event_code(dev.dev, EV_REL, REL_WHEEL_HI_RES, NULL);
     raw_mouse(&input, &dev, EV_REL, REL_WHEEL_HI_RES, 360);
+    /* Folding into the next uncounted tick would hide a duplicate. */
+    flush_dispatches();
+    TEST_ASSERT_EQUAL_UINT(0, trace.n);
 #endif
+    raw_mouse(&input, &dev, EV_REL, REL_WHEEL, 3);
     raw_mouse(&input, &dev, EV_REL, REL_X, 2);
     raw_mouse(&input, &dev, EV_REL, REL_WHEEL, 2);
+    raw_mouse(&input, &dev, EV_REL, REL_WHEEL, G_MININT);
     raw_mouse(&input, &dev, EV_REL, REL_WHEEL, -1);
     raw_mouse(&input, &dev, EV_REL, REL_HWHEEL, G_MININT);
 #ifdef REL_HWHEEL_HI_RES
@@ -492,10 +526,28 @@ static void test_wheel_ticks_not_duplicate_hires_or_motion(void)
 #else
     TEST_ASSERT_EQUAL_UINT(3, trace.n);
 #endif
-    expect_entry(&trace, 0, SEEKEY_SCROLL_UP, 5, -1);
+    expect_entry(&trace, 0, SEEKEY_SCROLL_UP, 1, -1);
     expect_entry(&trace, 1, SEEKEY_SCROLL_DOWN, 1, -1);
     expect_entry(&trace, 2, SEEKEY_SCROLL_LEFT, (guint)G_MAXINT + 1, -1);
 }
+
+#ifdef REL_WHEEL_HI_RES
+static void test_vertical_hires_only_keeps_partial_scroll_direction(void)
+{
+    SeekeyInput input;
+    InputTrace trace = {0};
+    trace_input(&input, &trace);
+    InputDevice dev = { .dev = libevdev_new() };
+    libevdev_enable_event_code(dev.dev, EV_REL, REL_WHEEL_HI_RES, NULL);
+    raw_mouse(&input, &dev, EV_REL, REL_WHEEL_HI_RES, 17);
+    raw_mouse(&input, &dev, EV_REL, REL_WHEEL_HI_RES, -1);
+    flush_dispatches();
+    libevdev_free(dev.dev);
+    TEST_ASSERT_EQUAL_UINT(2, trace.n);
+    expect_entry(&trace, 0, SEEKEY_SCROLL_UP, 1, -1);
+    expect_entry(&trace, 1, SEEKEY_SCROLL_DOWN, 1, -1);
+}
+#endif
 
 static void test_queue_fold_respects_lifetime_and_intervening_records(void)
 {
@@ -659,6 +711,34 @@ static void test_monitor_loss_discards_pending_input_and_clears_display(void)
     TEST_ASSERT_TRUE(result.last_bubble.reset_display);
 }
 
+static void test_seat_reassignment_discards_unattributed_output(void)
+{
+    SeekeyInput input;
+    InputResult result = {0};
+    initialize_input(&input, &result, "full");
+    input.callback = receive_bubble;
+    g_autoptr(GPtrArray) keyboards = single_keyboard(&input);
+    g_autoptr(GPtrArray) pointers = g_ptr_array_new_with_free_func(input_device_free);
+    input.mouse_devices = pointers;
+    InputDevice *keyboard = g_ptr_array_index(keyboards, 0);
+    keyboard->devnum = 7;
+    SeatUpdate update = { .input = &input };
+    queue_key(&input, KEY_A, 1);
+    invalidate_seat_reader(8, &update); /* Another seat's unrelated reader. */
+    flush_dispatches();
+    TEST_ASSERT_TRUE(held(&result, KEY_A));
+    TEST_ASSERT_EQUAL_UINT(1, result.bubbles);
+
+    queue_key(&input, KEY_J, 1);
+    invalidate_seat_reader(7, &update);
+    flush_dispatches();
+    TEST_ASSERT_EQUAL_UINT(1, result.presses);
+    TEST_ASSERT_EQUAL_UINT(1, result.resets);
+    TEST_ASSERT_FALSE(held(&result, KEY_A));
+    TEST_ASSERT_EQUAL_UINT(2, result.bubbles);
+    TEST_ASSERT_TRUE(result.last_bubble.reset_display);
+}
+
 int run_input_tests(void)
 {
     UnityBegin("test_input.c");
@@ -668,15 +748,20 @@ int run_input_tests(void)
     RUN_TEST(test_shared_device_key_waits_for_last_release);
     RUN_TEST(test_same_and_cross_keyboard_modifiers_never_declassify_letters);
     RUN_TEST(test_bubbles_keep_deferred_shift_and_modifier_combo);
+    RUN_TEST(test_overlapping_shifts_share_one_deferred_tap);
     RUN_TEST(test_reported_fn_combinations_and_privacy);
     RUN_TEST(test_touchpad_classification_excludes_direct_touch_and_pen);
     RUN_TEST(test_fractional_scroll_pulses);
     RUN_TEST(test_wheel_ticks_not_duplicate_hires_or_motion);
+#ifdef REL_WHEEL_HI_RES
+    RUN_TEST(test_vertical_hires_only_keeps_partial_scroll_direction);
+#endif
     RUN_TEST(test_wheel_reversal_interrupts_only_its_own_pulse_axis);
     RUN_TEST(test_queue_fold_respects_lifetime_and_intervening_records);
     RUN_TEST(test_private_queue_has_no_key_identity_or_debug_text);
     RUN_TEST(test_thread_fifo_budget_and_shutdown);
     RUN_TEST(test_monitor_loss_discards_pending_input_and_clears_display);
+    RUN_TEST(test_seat_reassignment_discards_unattributed_output);
     return UnityEnd();
 }
 

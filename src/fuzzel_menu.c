@@ -503,8 +503,7 @@ static void page_input(FuzzelMenu *m, const char *fuzzel, TuiField *field)
             g_free(value);
             break;
         }
-        if (value != NULL && tui_field_input_valid(field, value)) {
-            tui_field_apply_input(field, value);
+        if (tui_field_apply_input(field, value)) {
             m->dirty = TRUE;
             sync_preview(m);
             g_free(value);
@@ -553,9 +552,8 @@ static void page_choice(FuzzelMenu *m, const char *fuzzel, TuiField *field)
             menu_fail(m, error);
             return;
         }
-        if (result == FUZZEL_CANCEL || type == ENTRY_BACK) {
-            return;
-        }
+        if (result == FUZZEL_OK && index < 0) continue;
+        if (result == FUZZEL_CANCEL || type == ENTRY_BACK) return;
         if (type == ENTRY_SET_CHOICE) {
             if (g_strcmp0(field->label, "theme") == 0) {
                 seekey_config_apply_theme(m->config, string_value);
@@ -566,7 +564,6 @@ static void page_choice(FuzzelMenu *m, const char *fuzzel, TuiField *field)
             sync_preview(m);
             return;
         }
-        /* FUZZEL_OK with free-typed text: re-show the page. */
     }
 }
 
@@ -604,9 +601,8 @@ static void page_bool(FuzzelMenu *m, const char *fuzzel, TuiField *field)
             menu_fail(m, error);
             return;
         }
-        if (result == FUZZEL_CANCEL || type == ENTRY_BACK) {
-            return;
-        }
+        if (result == FUZZEL_OK && index < 0) continue;
+        if (result == FUZZEL_CANCEL || type == ENTRY_BACK) return;
         if (type == ENTRY_SET_BOOL) {
             *field->bool_target = bool_value;
             m->dirty = TRUE;
@@ -644,6 +640,8 @@ static void page_group(FuzzelMenu *m, const char *fuzzel, TuiGroup group)
             if (m->fields[i].group != group) continue;
             char value[256];
             tui_field_value(&m->fields[i], value, sizeof(value));
+            /* A key file may contain escaped newlines; dmenu uses one line per entry. */
+            g_strdelimit(value, "\r\n", ' ');
             char *label =
                 g_strdup_printf("%-24s %s", m->fields[i].label, value);
             MenuEntry *entry = menu_entry_add_take(entries, ENTRY_FIELD, label);
@@ -667,12 +665,8 @@ static void page_group(FuzzelMenu *m, const char *fuzzel, TuiGroup group)
             menu_fail(m, error);
             return;
         }
-        if (result == FUZZEL_CANCEL || type == ENTRY_BACK) {
-            return;
-        }
-        if (index < 0) {
-            continue; /* free-typed text matched nothing: re-show */
-        }
+        if (result == FUZZEL_OK && index < 0) continue;
+        if (result == FUZZEL_CANCEL || type == ENTRY_BACK) return;
         if (type == ENTRY_FIELD) {
             page_field(m, fuzzel, &m->fields[field_index]);
         }
@@ -722,12 +716,8 @@ static void page_desktop(FuzzelMenu *m, const char *fuzzel)
             menu_fail(m, error);
             return;
         }
-        if (result == FUZZEL_CANCEL || type == ENTRY_BACK) {
-            return;
-        }
-        if (index < 0) {
-            continue; /* free-typed text matched nothing: re-show */
-        }
+        if (result == FUZZEL_OK && index < 0) continue;
+        if (result == FUZZEL_CANCEL || type == ENTRY_BACK) return;
         if (type == ENTRY_DESKTOP_MODE) {
             seekey_menu_save_desktop_preference(bool_value);
             return;
@@ -737,7 +727,8 @@ static void page_desktop(FuzzelMenu *m, const char *fuzzel)
 
 /* First desktop launch chooser. Returns TRUE when the menu is done
  * (overlay started or the user dismissed the page). */
-static gboolean page_first_run(FuzzelMenu *m, const char *fuzzel)
+static gboolean page_first_run(FuzzelMenu *m, const char *fuzzel,
+                               gboolean *first_desktop_launch)
 {
     for (;;) {
         if (m->failed) return TRUE;
@@ -776,6 +767,7 @@ static gboolean page_first_run(FuzzelMenu *m, const char *fuzzel)
         }
         if (type == ENTRY_DESKTOP_MODE) {
             seekey_menu_save_desktop_preference(bool_value);
+            *first_desktop_launch = FALSE;
             if (bool_value) {
                 return FALSE; /* continue into the regular menu */
             }
@@ -867,7 +859,7 @@ static gboolean page_root(FuzzelMenu *m, const char *fuzzel)
                 m->overlay_running = FALSE;
                 start_preview(m);
             } else {
-                g_printerr("seekey: cannot stop overlay: %s\n", error->message);
+                page_notice(m, fuzzel, error->message);
                 g_clear_error(&error);
                 m->overlay_running = seekey_menu_overlay_running();
             }
@@ -892,7 +884,7 @@ static gboolean page_root(FuzzelMenu *m, const char *fuzzel)
                 m->dirty = FALSE;
                 sync_preview(m);
             } else {
-                g_printerr("seekey: %s\n", error->message);
+                page_notice(m, fuzzel, error->message);
                 g_clear_error(&error);
             }
             break;
@@ -912,8 +904,10 @@ static gboolean page_root(FuzzelMenu *m, const char *fuzzel)
 }
 
 gboolean seekey_fuzzel_menu_run(SeekeyConfig *config,
-                                gboolean first_desktop_launch, GError **error)
+                                gboolean *first_desktop_launch,
+                                gboolean *dirty, GError **error)
 {
+    *dirty = FALSE;
     /* Every page needs a Wayland surface; without a session the probe
      * would still pass (--check-config does not connect) and the menu
      * would silently do nothing. */
@@ -940,8 +934,8 @@ gboolean seekey_fuzzel_menu_run(SeekeyConfig *config,
     }
 
     gboolean done = FALSE;
-    if (first_desktop_launch) {
-        done = page_first_run(&m, fuzzel);
+    if (*first_desktop_launch) {
+        done = page_first_run(&m, fuzzel, first_desktop_launch);
     }
     if (!done) {
         page_root(&m, fuzzel);
@@ -951,6 +945,7 @@ gboolean seekey_fuzzel_menu_run(SeekeyConfig *config,
     g_free(fuzzel);
 
     if (m.failed) {
+        *dirty = m.dirty;
         if (error != NULL) {
             g_propagate_prefixed_error(error, m.error, "fuzzel menu failed: ");
         } else {

@@ -16,10 +16,11 @@ gboolean seekey_config_gui_run(SeekeyConfig *config,
 /* Run the fuzzel-driven menu. Returns TRUE when the menu completed
  * normally. Returns FALSE (usually without touching `error`) when fuzzel
  * is unavailable so the caller can fall back; a runtime failure inside the
- * menu sets `error` and also returns FALSE. */
+ * menu sets `error` and also returns FALSE. The GTK fallback continues
+ * with the remaining first-launch prompt and unsaved changes, if any. */
 gboolean seekey_fuzzel_menu_run(SeekeyConfig *config,
-                                gboolean first_desktop_launch,
-                                GError **error);
+                                gboolean *first_desktop_launch,
+                                gboolean *dirty, GError **error);
 
 /* --- Shared menu helpers (implemented in gui.c) --- */
 

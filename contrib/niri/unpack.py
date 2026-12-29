@@ -9,6 +9,10 @@ import tarfile
 import tempfile
 import tomllib
 
+# Direct execution uses isolated Python; load only the sibling path checks.
+sys.path.append(str(Path(__file__).resolve().parent))
+from trust import Refuse, trusted_dir, trusted_file
+
 
 def extract(stream, dest, revision):
     with tarfile.open(fileobj=stream, mode='r:gz') as tar:
@@ -42,8 +46,9 @@ def extract(stream, dest, revision):
 def prepare(stage, source, revision, sha):
     cache = os.environ.get('SEEKEY_NIRI_ARCHIVE_CACHE')
     cached = Path(cache)/f'{sha}.tar.gz' if cache else None
+    cache_hit = cached is not None and trusted_dir(cached.parent, owned=True) and trusted_file(cached)
     if source == '-':
-        source = cached if cached is not None and cached.is_file() else None
+        source = cached if cache_hit else None
 
     # A descriptor to the original would still allow an in-place writer. Copy it
     # once; hash, extract and keep only this independent, private file.
@@ -62,8 +67,8 @@ def prepare(stage, source, revision, sha):
         snapshot.seek(0)
         extract(snapshot, stage/'src', revision)
 
-        if cached is not None and not cached.exists():
-            cached.parent.mkdir(parents=True, exist_ok=True)
+        if cached is not None and not cache_hit:
+            trusted_dir(cached.parent, create=True, owned=True)
             # Publish a separate inode: the cache must never alias the build input.
             with tempfile.NamedTemporaryFile(dir=cached.parent, prefix='.archive.') as tmp:
                 snapshot.seek(0)
@@ -76,4 +81,7 @@ def prepare(stage, source, revision, sha):
 
 
 if __name__ == '__main__':
-    prepare(Path(sys.argv[1]), *sys.argv[2:])
+    try:
+        prepare(Path(sys.argv[1]), *sys.argv[2:])
+    except Refuse as exc:
+        sys.exit(f'seekey-stacklife: {exc}')

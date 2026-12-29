@@ -76,8 +76,10 @@ class Layout:
         return name, json.loads((generation/'build.json').read_text())
 
     def is_legacy(self):
-        return (not self.legacy.is_symlink() and all((self.legacy/p).is_file()
-                for p in (*self.public.values(), 'rollback')))
+        try:
+            return all(trusted_file(self.legacy/p) for p in (*self.public.values(), 'rollback'))
+        except Refuse:
+            return False
 
     def classify(self, path, rel):
         try:
@@ -259,7 +261,7 @@ def snapshot(src, dest):
     for name in ('LICENSE', 'Makefile', 'seekey.ini.example'):
         shutil.copy2(src/name, dest/name)
     for name in ('src', 'protocols', 'data', 'po'):
-        shutil.copytree(src/name, dest/name, ignore=shutil.ignore_patterns('*.o', '*~', '*.bak'))
+        shutil.copytree(src/name, dest/name, ignore=shutil.ignore_patterns('*.o', '*.d', '*~', '*.bak'))
     port = dest/'contrib/niri'
     port.mkdir(parents=True)
     for name in ('install.sh', 'installer.py', 'trust.py', 'prepare.sh', 'unpack.py', 'stacklife-material.patch', 'README.md'):
@@ -355,6 +357,8 @@ def build(args, layout, previous, recorded):
         check_revision(rev, sha, stock[2])
         if not archive and recorded and (rev, sha) == (recorded['revision'], recorded['sha256']):
             archive = layout.root/previous/'upstream.tar.gz'
+            if not trusted_file(archive):
+                raise Refuse('Saved niri archive is missing; supply a verified --archive')
         env['NIRI_BUILD_COMMIT'] = rev
         prepared = work/'prepared'
         src = prepared/'src'

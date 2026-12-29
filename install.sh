@@ -261,23 +261,50 @@ print_compositor_hints() {
     esac
 }
 
-# ---------- Undo a previous install -----------------------------------
+# ---------- Files shared by installation and removal -------------------
+
+for_each_file() {
+    local action=$1 lang
+    local -a languages=()
+    "$action" "${BINDIR}/seekey" seekey 755
+    "$action" "${DATADIR}/seekey.ini.example" seekey.ini.example 644
+    "$action" "${APPLICATIONSDIR}/dev.seekey.desktop" data/dev.seekey.desktop 644
+    "$action" "${PREFIX}/share/licenses/seekey/bongocat-LICENSE-MIT" data/bongocat/LICENSE-MIT 644
+
+    # Match the Makefile, not stale build products or third-party translations.
+    if [[ -f po/LINGUAS ]]; then
+        while read -r -a languages || ((${#languages[@]})); do
+            for lang in "${languages[@]}"; do
+                "$action" "${LOCALEDIR}/${lang}/LC_MESSAGES/seekey.mo" \
+                    "locale/${lang}/LC_MESSAGES/seekey.mo" 644
+            done
+        done < po/LINGUAS
+    fi
+}
+
+# A link may belong to the niri installer or redirect cleanup outside the prefix.
+regular_destination() {
+    local path=$1 parent=${1%/*}
+    [[ ! -L $path && ( ! -e $path || -f $path ) ]] || return 1
+    while :; do
+        [[ ! -L $parent && ( ! -e $parent || -d $parent ) ]] || return 1
+        [[ $parent != "$PREFIX" ]] || break
+        parent=${parent%/*}
+    done
+}
+
+remove_file() {
+    if regular_destination "$1"; then
+        run "${INSTALL_CMD[@]}" rm -f -- "$1"
+    else
+        warn "Leaving linked or non-regular destination untouched: $1"
+    fi
+}
 
 do_uninstall() {
     log "Uninstalling seekey from ${PREFIX}"
-    run "${INSTALL_CMD[@]}" rm -f "${BINDIR}/seekey"
-    if [[ ! -L "${DATADIR}" ]]; then
-        run "${INSTALL_CMD[@]}" rm -f "${DATADIR}/seekey.ini.example"
-    fi
-    run "${INSTALL_CMD[@]}" rm -f "${APPLICATIONSDIR}/dev.seekey.desktop"
-    run "${INSTALL_CMD[@]}" rm -f \
-        "${PREFIX}/share/licenses/seekey/bongocat-LICENSE-MIT"
-    local mo
-    for mo in "${LOCALEDIR}"/*/LC_MESSAGES/seekey.mo; do
-        [[ -f "${mo}" ]] || continue
-        run "${INSTALL_CMD[@]}" rm -f "${mo}"
-    done
-    ok "Uninstalled binary and data files"
+    for_each_file remove_file
+    ok "Finished removing Seekey files"
     ok "Note: input group membership and your config were left untouched"
     exit 0
 }
@@ -321,34 +348,22 @@ build_seekey() {
 
 # ---------- Install binary & data -------------------------------------
 
+check_file() {
+    regular_destination "$1" || die "Refusing to overwrite a linked or non-regular destination: $1"
+    if ! $DRY_RUN && [[ ! -f $2 ]]; then
+        die "Missing build artifact: $2"
+    fi
+}
+
+install_file() {
+    log "Installing $1"
+    run "${INSTALL_CMD[@]}" install -Dm"$3" -- "$2" "$1"
+}
+
 install_files() {
-    log "Installing binary to ${BINDIR}/seekey"
-    run "${INSTALL_CMD[@]}" install -Dm755 seekey "${BINDIR}/seekey"
-
-    if [[ -f seekey.ini.example ]]; then
-        log "Installing example config to ${DATADIR}/seekey.ini.example"
-        run "${INSTALL_CMD[@]}" install -Dm644 seekey.ini.example \
-            "${DATADIR}/seekey.ini.example"
-    fi
-
-    if [[ -f data/dev.seekey.desktop ]]; then
-        log "Installing desktop entry to ${APPLICATIONSDIR}/dev.seekey.desktop"
-        run "${INSTALL_CMD[@]}" install -Dm644 data/dev.seekey.desktop \
-            "${APPLICATIONSDIR}/dev.seekey.desktop"
-    fi
-
-    run "${INSTALL_CMD[@]}" install -Dm644 data/bongocat/LICENSE-MIT \
-        "${PREFIX}/share/licenses/seekey/bongocat-LICENSE-MIT"
-
-    local mo lang
-    for mo in locale/*/LC_MESSAGES/seekey.mo; do
-        [[ -f "${mo}" ]] || continue
-        lang="${mo#locale/}"
-        lang="${lang%%/*}"
-        log "Installing ${lang} translation"
-        run "${INSTALL_CMD[@]}" install -Dm644 "${mo}" \
-            "${LOCALEDIR}/${lang}/LC_MESSAGES/seekey.mo"
-    done
+    # Resolve conflicts before replacing even the first file of an existing install.
+    for_each_file check_file
+    for_each_file install_file
 
     if [[ ":${PATH}:" != *":${BINDIR}:"* ]]; then
         warn "${BINDIR} is not on your PATH."
@@ -397,4 +412,8 @@ if ! command -v fuzzel >/dev/null 2>&1; then
     warn "  menu that follows your fuzzel.ini."
 fi
 echo
-echo "  To uninstall: ${BINDIR}/seekey  ->  ./install.sh --uninstall"
+if $SYSTEM_INSTALL; then
+    echo "  To uninstall: ./install.sh --system --uninstall"
+else
+    echo "  To uninstall: ./install.sh --uninstall"
+fi

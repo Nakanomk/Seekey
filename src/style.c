@@ -46,17 +46,28 @@ SeekeyInk seekey_style_choose_ink(const GdkRGBA *ink, const GdkRGBA *face,
     return l / .05 >= 1.05 / l ? SEEKEY_INK_BLACK : SEEKEY_INK_WHITE;
 }
 
+static char *font_family_rule(const char *family)
+{
+    if (g_str_equal(family, "inherit")) return NULL;
+
+    /* CSS strings are UTF-8. C's octal byte escapes would be interpreted
+     * as hexadecimal Unicode code points by GTK. */
+    GString *rule = g_string_new("  font-family: \"");
+    for (const char *p = family; *p; p++) {
+        if (g_ascii_iscntrl(*p)) {
+            g_string_append_printf(rule, "\\%x ", (guint)(guchar)*p);
+        } else {
+            if (*p == '"' || *p == '\\') g_string_append_c(rule, '\\');
+            g_string_append_c(rule, *p);
+        }
+    }
+    g_string_append(rule, "\";");
+    return g_string_free(rule, FALSE);
+}
+
 char *seekey_style_build_css(const SeekeyConfig *config)
 {
-    char *font_family = NULL;
-    char *font_rule = NULL;
-    if (g_strcmp0(config->key_font_family, "inherit") == 0) {
-        font_rule = g_strdup("");
-    } else {
-        font_family = g_strescape(config->key_font_family, NULL);
-        font_rule = g_strdup_printf("  font-family: \"%s\";",
-                                    font_family != NULL ? font_family : "Sans");
-    }
+    g_autofree char *font_rule = font_family_rule(config->key_font_family);
     const char *fill = config->swap_accent_edge ? config->border_color : config->background;
     const char *idle_fill = config->swap_accent_edge ? config->placeholder_border_color : config->placeholder_background;
     char *css = g_strdup_printf(
@@ -119,13 +130,11 @@ char *seekey_style_build_css(const SeekeyConfig *config)
         config->key_border_width,
         config->swap_accent_edge ? config->background : config->border_color,
         config->shadow,
-        font_rule,
+        font_rule ? font_rule : "",
         config->key_font_px,
         config->key_font_weight,
         config->fade_ms,
         config->swap_accent_edge ? config->placeholder_background : config->placeholder_border_color);
-    g_free(font_rule);
-    g_free(font_family);
     return css;
 }
 

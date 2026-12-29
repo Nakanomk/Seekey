@@ -34,11 +34,11 @@ static void test_css_escapes_font_quotes(void)
 {
     SeekeyConfig config;
     seekey_config_set_defaults(&config);
-    g_strlcpy(config.key_font_family, "Test \"Mono\"",
+    g_strlcpy(config.key_font_family, "思源黑体 \"Mono\"\\A",
               sizeof(config.key_font_family));
 
     char *css = seekey_style_build_css(&config);
-    TEST_ASSERT_NOT_NULL(strstr(css, "Test \\\"Mono\\\""));
+    TEST_ASSERT_NOT_NULL(strstr(css, "思源黑体 \\\"Mono\\\"\\\\A"));
     g_free(css);
 }
 
@@ -81,7 +81,6 @@ static void check_bubble_face(GtkWidget *widget, guint32 fill, guint32 edge,
 
 static void test_material_and_swapped_roles_preserve_explicit_ink(void)
 {
-    if (!gtk_init_check()) TEST_IGNORE_MESSAGE("needs a GTK display (use xvfb-run)");
     SeekeyConfig c;
     seekey_config_set_defaults(&c);
     c.key_radius = 0;
@@ -124,7 +123,6 @@ static void test_material_and_swapped_roles_preserve_explicit_ink(void)
 
 static void test_mouse_clicks_and_scrolling_do_not_raise_the_row(void)
 {
-    if (!gtk_init_check()) TEST_IGNORE_MESSAGE("needs a GTK display (use xvfb-run)");
     SeekeyConfig config;
     seekey_config_set_defaults(&config);
     config.key_font_px = 14;

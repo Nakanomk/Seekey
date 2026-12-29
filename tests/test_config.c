@@ -291,6 +291,38 @@ static void test_parse_args_bongo_options(void)
     }
 }
 
+static void test_parse_args_reports_missing_values(void)
+{
+    char *options[] = {
+        "--duration", "--typing-idle", "--typing-display", "--fade-ms",
+        "--margin", "--margin-horizontal", "--max-items", "--align",
+        "--disappear", "--layer-shell"
+    };
+    for (gsize i = 0; i < G_N_ELEMENTS(options); i++) {
+        SeekeyConfig c;
+        seekey_config_set_defaults(&c);
+        int argc = 2;
+        char *args[] = {"seekey", options[i]};
+        char **argv = args;
+        g_autoptr(GError) error = NULL;
+        TEST_ASSERT_FALSE(seekey_parse_args(&c, &argc, &argv, &error));
+        TEST_ASSERT_TRUE(g_error_matches(error, G_OPTION_ERROR, G_OPTION_ERROR_BAD_VALUE));
+        TEST_ASSERT_NOT_NULL(strstr(error->message, options[i]));
+    }
+}
+
+static void test_parse_args_rejects_unsigned_wraparound(void)
+{
+    SeekeyConfig c;
+    seekey_config_set_defaults(&c);
+    int argc = 3;
+    char *args[] = {"seekey", "--max-items", "-18446744073709551615"};
+    char **argv = args;
+    g_autoptr(GError) error = NULL;
+    TEST_ASSERT_FALSE(seekey_parse_args(&c, &argc, &argv, &error));
+    TEST_ASSERT_TRUE(g_error_matches(error, G_OPTION_ERROR, G_OPTION_ERROR_BAD_VALUE));
+}
+
 static void test_parse_args_rejects_option_as_path(void)
 {
     SeekeyConfig c;
@@ -675,6 +707,25 @@ static void test_load_icons_section(void)
     g_free(path);
 }
 
+static void test_loading_icons_replaces_entries_and_rejects_bad_escapes(void)
+{
+    g_autofree char *path = test_write_file("replace-icons.ini", "[icons]\nEnter=X\n");
+    SeekeyConfig c;
+    seekey_config_set_defaults(&c);
+    g_strlcpy(c.config_path, path, sizeof(c.config_path));
+    TEST_ASSERT_TRUE(seekey_config_load(&c, NULL));
+    TEST_ASSERT_TRUE(g_file_set_contents(path, "[icons]\nEnter=Y\n", -1, NULL));
+    TEST_ASSERT_TRUE(seekey_config_load(&c, NULL));
+    TEST_ASSERT_EQUAL_UINT(1, c.icon_override_count);
+    TEST_ASSERT_EQUAL_STRING("Y", c.icon_overrides[0].icon);
+
+    TEST_ASSERT_TRUE(g_file_set_contents(path, "[icons]\nEnter=\\q\n", -1, NULL));
+    g_autoptr(GError) error = NULL;
+    TEST_ASSERT_FALSE(seekey_config_reload(&c, &error));
+    TEST_ASSERT_TRUE(g_error_matches(error, G_KEY_FILE_ERROR, G_KEY_FILE_ERROR_INVALID_VALUE));
+    TEST_ASSERT_EQUAL_STRING("Y", c.icon_overrides[0].icon);
+}
+
 static void test_load_rejects_too_many_icons(void)
 {
     GString *data = g_string_new("[icons]\n");
@@ -732,6 +783,19 @@ static void test_linked_config_is_not_imported_or_replaced(void)
     g_autofree char *original = NULL;
     TEST_ASSERT_TRUE(g_file_get_contents(file, &original, NULL, NULL));
     TEST_ASSERT_EQUAL_STRING(data, original);
+}
+
+static void test_save_rejects_directory_syntax(void)
+{
+    g_autofree char *dir = test_tmp_dir();
+    g_autofree char *target = g_build_filename(dir, "not-a-file", NULL);
+    SeekeyConfig c;
+    seekey_config_set_defaults(&c);
+    g_snprintf(c.config_path, sizeof(c.config_path), "%s/", target);
+    g_autoptr(GError) error = NULL;
+    TEST_ASSERT_FALSE(seekey_config_save(&c, &error));
+    TEST_ASSERT_TRUE(g_error_matches(error, G_IO_ERROR, G_IO_ERROR_IS_DIRECTORY));
+    TEST_ASSERT_FALSE(g_file_test(target, G_FILE_TEST_EXISTS));
 }
 
 static void test_save_preserves_comments_unknown_keys_and_matugen(void)
@@ -1059,41 +1123,48 @@ static void test_validate_rejects_bad_align(void)
 /* Matugen integration                                                 */
 /* ------------------------------------------------------------------ */
 
+static void restore_env(const char *key, const char *saved)
+{
+    if (saved != NULL)
+        g_setenv(key, saved, TRUE);
+    else
+        g_unsetenv(key);
+}
+
 static void test_matugen_path_default_xdg_cache(void)
 {
-    /* Drop MATUGEN_COLORS to keep this deterministic. */
+    g_autofree char *colors = g_strdup(g_getenv("MATUGEN_COLORS"));
+    g_autofree char *cache = g_strdup(g_getenv("XDG_CACHE_HOME"));
     g_unsetenv("MATUGEN_COLORS");
     g_unsetenv("XDG_CACHE_HOME");
-
-    char *old = test_cwd();
-    char *argv[] = {"seekey"};
-    char *p = seekey_matugen_resolve_path(1, argv);
-    /* No XDG_CACHE_HOME → falls back to ~/.cache/matugen/colors.json */
-    TEST_ASSERT_NOT_NULL(p);
-    TEST_ASSERT_TRUE(g_str_has_suffix(p, "matugen/colors.json"));
-    g_free(p);
-    test_chdir(old);
-    g_free(old);
+    g_autofree char *fallback = seekey_matugen_resolve_path(0, NULL);
+    g_setenv("XDG_CACHE_HOME", "/tmp/custom/cache", TRUE);
+    g_autofree char *configured = seekey_matugen_resolve_path(0, NULL);
+    restore_env("MATUGEN_COLORS", colors);
+    restore_env("XDG_CACHE_HOME", cache);
+    g_autofree char *expected = g_build_filename(
+        g_get_home_dir(), ".cache", "matugen", "colors.json", NULL);
+    TEST_ASSERT_EQUAL_STRING(expected, fallback);
+    TEST_ASSERT_EQUAL_STRING("/tmp/custom/cache/matugen/colors.json", configured);
 }
 
 static void test_matugen_path_env_override(void)
 {
+    g_autofree char *saved = g_strdup(g_getenv("MATUGEN_COLORS"));
     g_setenv("MATUGEN_COLORS", "/tmp/custom/matugen.json", TRUE);
-    char *argv[] = {"seekey"};
-    char *p = seekey_matugen_resolve_path(1, argv);
+    g_autofree char *p = seekey_matugen_resolve_path(0, NULL);
+    restore_env("MATUGEN_COLORS", saved);
     TEST_ASSERT_EQUAL_STRING("/tmp/custom/matugen.json", p);
-    g_free(p);
-    g_unsetenv("MATUGEN_COLORS");
 }
 
 static void test_matugen_path_cli_override(void)
 {
+    g_autofree char *saved = g_strdup(g_getenv("MATUGEN_COLORS"));
     g_setenv("MATUGEN_COLORS", "/tmp/should-be-ignored.json", TRUE);
     char *argv[] = {"seekey", "--matugen", "/tmp/from-cli.json"};
-    char *p = seekey_matugen_resolve_path(3, argv);
+    g_autofree char *p = seekey_matugen_resolve_path(3, argv);
+    restore_env("MATUGEN_COLORS", saved);
     TEST_ASSERT_EQUAL_STRING("/tmp/from-cli.json", p);
-    g_free(p);
-    g_unsetenv("MATUGEN_COLORS");
 }
 
 static const char *MATUGEN_SAMPLE =
@@ -1337,10 +1408,7 @@ static void test_missing_default_matugen_uses_theme_fallback(void)
     TEST_ASSERT_NOT_NULL(g_strstr_len(
         saved, -1, "foreground=@matugen:on_surface"));
 
-    if (old_copy != NULL)
-        g_setenv("MATUGEN_COLORS", old_copy, TRUE);
-    else
-        g_unsetenv("MATUGEN_COLORS");
+    restore_env("MATUGEN_COLORS", old_copy);
     g_free(old_copy);
     g_free(saved);
     g_free(path);
@@ -1560,6 +1628,31 @@ static void test_matugen_save_as_preserves_dynamic_sources(void)
     g_free(mpath);
 }
 
+static void test_save_as_distinguishes_equal_palette_colors(void)
+{
+    g_autofree char *palette = test_write_file("equal-colors.json",
+        "{\"colors\":{\"primary_container\":\"#abc123\",\"on_primary_container\":\"#010203\","
+        "\"primary\":\"#abc123\",\"outline\":\"#987654\"}}");
+    g_autofree char *source = test_write_file("equal-colors.ini",
+        "[general]\ntheme=matugen\n[style]\nbackground=@matugen:primary@0.94\n"
+        "border-color=alpha(#987654, 0.72)\nplaceholder-background=#abc123\n");
+    g_autofree char *dest = test_write_file("previous-preview.ini",
+        "[general]\ntheme=matugen\n[style]\nplaceholder-background=@matugen:primary\n");
+    SeekeyConfig c;
+    seekey_config_set_defaults(&c);
+    g_strlcpy(c.matugen_path, palette, sizeof(c.matugen_path));
+    g_strlcpy(c.config_path, source, sizeof(c.config_path));
+    TEST_ASSERT_TRUE(seekey_config_load(&c, NULL));
+    g_strlcpy(c.config_path, dest, sizeof(c.config_path));
+    TEST_ASSERT_TRUE(seekey_config_save(&c, NULL));
+
+    TEST_ASSERT_TRUE(g_file_set_contents(palette, MATUGEN_SAMPLE, -1, NULL));
+    TEST_ASSERT_TRUE(seekey_config_reload(&c, NULL));
+    TEST_ASSERT_EQUAL_STRING("alpha(#ff00aa, 0.94)", c.background);
+    TEST_ASSERT_EQUAL_STRING("alpha(#987654, 0.72)", c.border_color);
+    TEST_ASSERT_EQUAL_STRING("#abc123", c.placeholder_background);
+}
+
 static void test_matugen_theme_preserves_static_override(void)
 {
     char *mpath = test_write_file("override-colors.json", MATUGEN_SAMPLE);
@@ -1641,10 +1734,7 @@ static void test_matugen_theme_missing_file_uses_static_fallback(void)
         g_key_file_has_key(key_file, "style", "foreground", NULL));
     g_key_file_unref(key_file);
 
-    if (old_copy != NULL)
-        g_setenv("MATUGEN_COLORS", old_copy, TRUE);
-    else
-        g_unsetenv("MATUGEN_COLORS");
+    restore_env("MATUGEN_COLORS", old_copy);
     g_free(old_copy);
     g_free(path);
 }
@@ -1818,6 +1908,8 @@ int run_config_tests(void)
     RUN_TEST(test_parse_args_gui_modes);
     RUN_TEST(test_parse_args_typing_display);
     RUN_TEST(test_parse_args_bongo_options);
+    RUN_TEST(test_parse_args_reports_missing_values);
+    RUN_TEST(test_parse_args_rejects_unsigned_wraparound);
     RUN_TEST(test_parse_args_rejects_option_as_path);
     RUN_TEST(test_parse_args_last_path_wins);
     RUN_TEST(test_extract_matugen_path_before_load);
@@ -1836,9 +1928,11 @@ int run_config_tests(void)
     RUN_TEST(test_load_empty_font_family_fails);
     RUN_TEST(test_load_unknown_key_ignored);
     RUN_TEST(test_load_icons_section);
+    RUN_TEST(test_loading_icons_replaces_entries_and_rejects_bad_escapes);
     RUN_TEST(test_load_rejects_too_many_icons);
     RUN_TEST(test_parse_args_rejects_unknown_theme);
     RUN_TEST(test_linked_config_is_not_imported_or_replaced);
+    RUN_TEST(test_save_rejects_directory_syntax);
     RUN_TEST(test_save_preserves_comments_unknown_keys_and_matugen);
     RUN_TEST(test_save_removes_stale_icon_overrides);
     RUN_TEST(test_save_migrates_legacy_window_size_keys);
@@ -1871,6 +1965,7 @@ int run_config_tests(void)
     RUN_TEST(test_matugen_reference_survives_palette_update);
     RUN_TEST(test_sparse_matugen_theme_survives_palette_update);
     RUN_TEST(test_matugen_save_as_preserves_dynamic_sources);
+    RUN_TEST(test_save_as_distinguishes_equal_palette_colors);
     RUN_TEST(test_matugen_theme_preserves_static_override);
     RUN_TEST(test_switching_theme_drops_old_matugen_reference);
     RUN_TEST(test_matugen_theme_missing_file_uses_static_fallback);

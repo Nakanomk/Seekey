@@ -15,7 +15,7 @@
 ![Language: C](https://img.shields.io/badge/Language-C-00599C.svg)
 ![Platform: Linux](https://img.shields.io/badge/Platform-Linux%20%2F%20Wayland-FCC624.svg)
 ![GTK4](https://img.shields.io/badge/GTK-4-7FE7FE.svg)
-[![版本：v0.3.3](https://img.shields.io/badge/version-0.3.3-44cc11.svg)](https://github.com/Nakanomk/Seekey/releases/tag/v0.3.3)
+[![版本：v0.3.4](https://img.shields.io/badge/version-0.3.4-44cc11.svg)](https://github.com/Nakanomk/Seekey/releases/tag/v0.3.4)
 <!-- ALL-CONTRIBUTORS-BADGE:START - Do not remove or modify this section -->
 [![All Contributors](https://img.shields.io/badge/all_contributors-3-orange.svg?style=flat-square)](#contributors-)
 <!-- ALL-CONTRIBUTORS-BADGE:END -->
@@ -39,9 +39,12 @@ Wayland 桌面的底边。点击能穿过浮层，键盘焦点也留在原来的
 
 ## 🚀 快速上手
 
-从 GitHub 获取 [v0.3.3 源码](https://github.com/Nakanomk/Seekey/releases/tag/v0.3.3)；
-**这个版本未发布到 AUR**。装好[编译依赖](https://github.com/Nakanomk/Seekey/wiki/Build-from-Source.zh-CN)
-后，在源码目录运行下面三行，不必先安装：
+Arch Linux 用户可从 AUR 选择 [seekey](https://aur.archlinux.org/packages/seekey)（稳定版）
+或 [seekey-git](https://aur.archlinux.org/packages/seekey-git)（跟随 `main`）。
+安装后运行 `seekey --xdg --config-gui` 即可预览。
+
+想**不安装就试用**？下载并解压 [v0.3.4 源码](https://github.com/Nakanomk/Seekey/releases/tag/v0.3.4)，
+装好[编译依赖](https://github.com/Nakanomk/Seekey/wiki/Build-from-Source.zh-CN)后，在源码目录运行：
 
 ```sh
 make
@@ -57,10 +60,11 @@ make
 不传它时，Seekey 读取工作目录已有的 `seekey.ini`，没有就用内置默认值；
 显式传入的 `--config PATH` 优先级最高。想自己写配置，可以从[示例 INI](seekey.ini.example) 开始。
 
-> **预览有气泡，真实按键却不显示？** 采集要同时满足两个条件：操作系统允许读取设备；
-> login1 确认**采集进程自身**属于该设备席位上活动、未锁定的本地会话。
-> 环境变量里的会话 ID 不能让后台服务借用图形登录。安装器不会授予设备权限，
-> 请先和管理员核对本机策略。
+> **预览有气泡，真实按键却不显示？** 系统须允许读取设备，login1 也须确认同一用户在
+> 该席位上的本地会话处于活动、未锁定状态。安装器不授予设备权限。使用 `niri-session`
+> 等 systemd 用户服务启动时，如果进程没有直属登录会话，Seekey 可向 login1 核实
+> 该用户的 Wayland 显示会话。同一用户同时登录多个席位时，这种启动方式会暂停采集。
+> 无需手动移动 cgroup，单独设置 `XDG_SESSION_ID` 也不能授权。
 
 ---
 
@@ -68,7 +72,7 @@ make
 
 | 想试试什么？ | 屏幕上会看到什么 |
 |---|---|
-| 把点击也录进去 | `--show-mouse` 让气泡显示鼠标按键、触控板轻点和滚动。只是移动指针不会产生气泡。 |
+| 把点击也录进去 | `--show-mouse` 显示鼠标按键、触控板轻点和滚动。上滑、下滑只显示方向，不计次数。只是移动指针不会产生气泡。 |
 | 换成猫爪 | `--visual-mode bongocat` 在 105 个固定的美式键位上标出按住的键，键帽字样不跟随布局或输入法。 |
 | 让气泡跟随桌面配色 | 可以选主题，也可以直接用 Matugen 原生 JSON。动态主题或 `@matugen:` 颜色会随有效调色板更新；更新失败则保留上一份配色。 |
 | 调整胶囊轮廓 | `key-radius=auto` 是胶囊，数值 `0` 到 `80` 只改平面圆角。`swap-accent-edge` 交换填充与描边，也改变玻璃色调；继承的字色随对比度调整，手动指定的字色不变。 |
@@ -96,7 +100,8 @@ make
 
 ## 📦 安装
 
-在该版本的源码目录运行 `./install.sh`，即可编译并安装到 `~/.local`，同时添加桌面入口。
+已安装 AUR 包时，请用包管理器升级或卸载。选择源码安装时，在源码目录运行
+`./install.sh`，即可编译并安装到 `~/.local`，同时添加桌面入口。
 要装到 `/usr/local`，用 `--system`；要卸载，用 `--uninstall`（系统安装须同时加 `--system`）。
 即使是用户安装，补装依赖或清理旧规则也可能需要 sudo。[安装脚本](install.sh)**不会**
 授予设备 ACL、安装输入规则、修改用户组或替换 niri。
@@ -105,7 +110,7 @@ make
 
 1. **检查两处规则目录。** 旧版 `70-seekey-input.rules` 给**所有输入事件设备**请求
    `uaccess`，授权不专属于 Seekey。更早的版本使用 `99-seekey.rules` 和 `input` 组。
-   v0.3.3 脚本在安装或卸载时，只移除 `/etc/udev/rules.d/` 下内容与已知原版完全一致的副本，
+   当前脚本在安装或卸载时，只移除 `/etc/udev/rules.d/` 下内容与已知原版完全一致的副本，
    不动自定义文件、符号链接或用户组。`--no-input` 连这项检查也会跳过，已有规则会保留。
 2. **软件包的副本交给包管理器。** 如果 `/usr/lib/udev/rules.d/` 下有旧规则，
    请升级到不再附带该规则的软件包，或卸载旧包。自定义规则请与管理员逐项核对。
@@ -123,6 +128,11 @@ make
 | 改一个设置 | [示例 INI](seekey.ini.example) · [配置项参考](https://github.com/Nakanomk/Seekey/wiki/Configuration-Reference.zh-CN) · [图形菜单](https://github.com/Nakanomk/Seekey/wiki/GUI-Editor.zh-CN) · [终端编辑器](https://github.com/Nakanomk/Seekey/wiki/TUI-Editor.zh-CN) |
 | 换个样子 | [主题与图标](https://github.com/Nakanomk/Seekey/wiki/Themes-and-Icons.zh-CN) · [Matugen](https://github.com/Nakanomk/Seekey/wiki/Matugen-Integration.zh-CN) · [niri 上的 StackLife](https://github.com/Nakanomk/Seekey/wiki/StackLife-on-niri.zh-CN) |
 | 参与开发 | [架构](https://github.com/Nakanomk/Seekey/wiki/Architecture.zh-CN) · [测试](https://github.com/Nakanomk/Seekey/wiki/Testing.zh-CN) · [翻译](https://github.com/Nakanomk/Seekey/wiki/Translations.zh-CN) |
+
+`make check` 在独立的显示和总线环境中运行 C 和 GTK 测试（需要 Xvfb、`xauth`
+和 `dbus-run-session`）。`make check-all` 还会测试两个安装器（另需 Python、Cargo
+和可用的 bubblewrap 用户命名空间）。有已打补丁的 niri 时，可用
+`make check-optics NIRI=/path/to/patched/niri` 运行[像素测试](contrib/niri/README.md#isolated-pixel-test)。
 
 ---
 

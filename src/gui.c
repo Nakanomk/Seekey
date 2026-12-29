@@ -17,6 +17,7 @@ typedef enum {
     MENU_PAGE_FONT,
     MENU_PAGE_DESKTOP,
     MENU_PAGE_FIRST_RUN,
+    MENU_PAGE_QUIT,
 } MenuPage;
 
 typedef enum {
@@ -34,6 +35,7 @@ typedef enum {
     MENU_ACTION_DESKTOP_MODE,
     MENU_ACTION_SAVE,
     MENU_ACTION_RELOAD,
+    MENU_ACTION_QUIT,
 } MenuActionType;
 
 typedef struct {
@@ -93,7 +95,7 @@ typedef struct {
     gboolean overlay_running;
     gboolean syncing;
     gboolean dirty;
-    gboolean starting;
+    gboolean busy;
     SeekeyPreviewSession *preview;
     guint preview_sync_id;
 } MenuState;
@@ -299,6 +301,7 @@ static void menu_clear(MenuState *state)
         child = next;
     }
     state->input_value = NULL;
+    gtk_widget_remove_css_class(state->search, "fuzzel-invalid");
     state->syncing = FALSE;
 }
 
@@ -508,43 +511,50 @@ static gboolean menu_save(MenuState *state)
     return saved;
 }
 
-static void launch_worker(GTask *task, gpointer source, gpointer config,
-                          GCancellable *cancellable)
+static void overlay_worker(GTask *task, gpointer source, gpointer config,
+                           GCancellable *cancellable)
 {
     GError *error = NULL;
-    if (seekey_editor_start_overlay(config, &error))
+    gboolean ok = config ? seekey_editor_start_overlay(config, &error)
+                         : seekey_menu_stop_overlay(&error);
+    if (ok)
         g_task_return_boolean(task, TRUE);
     else
         g_task_return_error(task, error);
 }
 
-static void launch_finished(GObject *source, GAsyncResult *result, gpointer data)
+static void overlay_finished(GObject *source, GAsyncResult *result, gpointer data)
 {
     MenuState *state = data;
     g_autoptr(GError) error = NULL;
-    state->starting = FALSE;
-    if (g_task_propagate_boolean(G_TASK(result), &error)) {
+    state->busy = FALSE;
+    gboolean ok = g_task_propagate_boolean(G_TASK(result), &error);
+    if (ok && g_task_get_task_data(G_TASK(result)) != NULL) {
         g_application_quit(G_APPLICATION(state->app));
     } else if (state->window) {
         gtk_widget_set_sensitive(state->window, TRUE);
-        menu_notice(state, error->message);
-        state->overlay_running = seekey_menu_overlay_running();
+        if (ok)
+            gtk_widget_set_visible(state->notice, FALSE);
+        else
+            menu_notice(state, error->message);
+        state->overlay_running = !ok && seekey_menu_overlay_running();
         if (!state->overlay_running) menu_start_preview(state);
         menu_show_root(state);
     }
     g_application_release(G_APPLICATION(state->app));
 }
 
-static void menu_launch_overlay(MenuState *state)
+static void menu_set_overlay_running(MenuState *state, gboolean start)
 {
-    state->starting = TRUE;
+    state->busy = TRUE;
     menu_stop_preview(state);
     gtk_widget_set_sensitive(state->window, FALSE);
     menu_notice(state, _("Waiting for overlay confirmation…"));
     g_application_hold(G_APPLICATION(state->app));
-    g_autoptr(GTask) task = g_task_new(NULL, NULL, launch_finished, state);
-    g_task_set_task_data(task, state->config, NULL);
-    g_task_run_in_thread(task, launch_worker);
+    g_autoptr(GTask) task = g_task_new(NULL, NULL, overlay_finished, state);
+    /* Start uses the current settings; Stop has no config argument. */
+    if (start) g_task_set_task_data(task, state->config, NULL);
+    g_task_run_in_thread(task, overlay_worker);
 }
 
 static gboolean menu_overlay_is_running(void)
@@ -566,11 +576,6 @@ gboolean seekey_menu_overlay_running(void)
     return running;
 }
 
-static gboolean menu_stop_overlay(GError **error)
-{
-    return seekey_menu_stop_overlay(error);
-}
-
 gboolean seekey_menu_stop_overlay(GError **error)
 {
     if (!seekey_editor_request_stop(error)) return FALSE;
@@ -587,8 +592,6 @@ gboolean seekey_menu_stop_overlay(GError **error)
             return FALSE;
         }
         if (!running) return TRUE;
-        while (g_main_context_iteration(NULL, FALSE)) {
-        }
         g_usleep(10 * 1000);
     }
 
@@ -787,6 +790,7 @@ static void menu_show_fonts(MenuState *state)
     load_font_names(state);
     for (guint i = 0; i < state->font_names->len; i++) {
         const char *name = g_ptr_array_index(state->font_names, i);
+        if (!tui_field_input_valid(field, name)) continue;
         gboolean current = g_strcmp0(field->string_target, name) == 0;
         const char *display = g_strcmp0(name, "inherit") == 0
                                   ? _("System default")
@@ -869,13 +873,38 @@ static void menu_open_field(MenuState *state, guint index)
         menu_show_input(state);
 }
 
+static void menu_request_quit(MenuState *state)
+{
+    if (!state->dirty) {
+        g_application_quit(G_APPLICATION(state->app));
+        return;
+    }
+    state->page = MENU_PAGE_QUIT;
+    menu_clear(state);
+    menu_reset_search(state);
+    menu_set_prompt(state, _("Unsaved changes"), _("Choose a value"));
+    menu_add_action(state, MENU_ACTION_SAVE, _("Save configuration"), NULL);
+    menu_add_action(state, MENU_ACTION_QUIT, _("Discard changes and quit"), NULL);
+    menu_add_action(state, MENU_ACTION_BACK, _("← Back"), NULL);
+    menu_select_first_visible(state);
+    menu_update_counter(state);
+}
+
+static gboolean on_close_request(GtkWindow *window, gpointer user_data)
+{
+    MenuState *state = user_data;
+    if (!state->busy) menu_request_quit(state);
+    return TRUE;
+}
+
 static void menu_go_back(MenuState *state)
 {
     switch (state->page) {
     case MENU_PAGE_ROOT:
     case MENU_PAGE_FIRST_RUN:
-        g_application_quit(G_APPLICATION(state->app));
+        menu_request_quit(state);
         break;
+    case MENU_PAGE_QUIT:
     case MENU_PAGE_GROUP:
     case MENU_PAGE_DESKTOP:
         menu_show_root(state);
@@ -892,37 +921,27 @@ static void menu_go_back(MenuState *state)
 static void menu_apply_input(MenuState *state)
 {
     const char *value = gtk_editable_get_text(GTK_EDITABLE(state->search));
-    if (!input_value_valid(state, value)) return;
-    tui_field_apply_input(&state->fields[state->active_field], value);
+    if (!tui_field_apply_input(&state->fields[state->active_field], value)) return;
     state->dirty = TRUE;
-    gtk_widget_remove_css_class(state->search, "fuzzel-invalid");
     menu_show_group(state, state->active_group);
 }
 
 static void menu_activate_action(MenuState *state, MenuAction *action)
 {
-    if (action == NULL) return;
+    if (state->busy || action == NULL) return;
     switch (action->type) {
     case MENU_ACTION_BACK:
         menu_go_back(state);
         break;
     case MENU_ACTION_START:
-        if (!state->dirty || menu_save(state)) menu_launch_overlay(state);
+        if (!state->dirty || menu_save(state)) menu_set_overlay_running(state, TRUE);
         break;
-    case MENU_ACTION_STOP: {
-        GError *error = NULL;
-        if (menu_stop_overlay(&error)) {
-            state->overlay_running = FALSE;
-            menu_start_preview(state);
-            menu_show_root(state);
-        } else {
-            g_printerr("seekey: cannot stop overlay: %s\n", error->message);
-            g_clear_error(&error);
-            state->overlay_running = menu_overlay_is_running();
-            menu_show_root(state);
-        }
+    case MENU_ACTION_STOP:
+        menu_set_overlay_running(state, FALSE);
         break;
-    }
+    case MENU_ACTION_QUIT:
+        g_application_quit(G_APPLICATION(state->app));
+        break;
     case MENU_ACTION_APPLY_MATUGEN:
         seekey_config_apply_theme(state->config, "matugen");
         state->dirty = TRUE;
@@ -968,7 +987,7 @@ static void menu_activate_action(MenuState *state, MenuAction *action)
             if (action->bool_value)
                 menu_show_root(state);
             else
-                menu_launch_overlay(state);
+                menu_set_overlay_running(state, TRUE);
         } else {
             menu_show_root(state);
         }
@@ -984,7 +1003,7 @@ static void menu_activate_action(MenuState *state, MenuAction *action)
             state->dirty = FALSE;
             menu_show_root(state);
         } else {
-            g_printerr("seekey: %s\n", error->message);
+            menu_notice(state, error->message);
             g_clear_error(&error);
         }
         break;
@@ -1025,7 +1044,7 @@ static gboolean on_key_pressed(GtkEventControllerKey *controller,
                                GdkModifierType modifiers, gpointer user_data)
 {
     MenuState *state = user_data;
-    if (state->starting) return TRUE;
+    if (state->busy) return TRUE;
     if (keyval == GDK_KEY_Escape) {
         menu_go_back(state);
         return TRUE;
@@ -1041,16 +1060,11 @@ static gboolean on_key_pressed(GtkEventControllerKey *controller,
         return TRUE;
     }
     if (keyval == GDK_KEY_Return || keyval == GDK_KEY_KP_Enter) {
-        if (state->page == MENU_PAGE_INPUT) {
-            menu_apply_input(state);
-        } else {
-            GtkListBoxRow *row = gtk_list_box_get_selected_row(
-                GTK_LIST_BOX(state->list));
-            if (row != NULL)
-                menu_activate_action(
-                    state, g_object_get_data(G_OBJECT(row),
-                                             "seekey-menu-action"));
-        }
+        GtkListBoxRow *row = gtk_list_box_get_selected_row(
+            GTK_LIST_BOX(state->list));
+        if (row != NULL && gtk_widget_get_sensitive(GTK_WIDGET(row)))
+            menu_activate_action(state, g_object_get_data(G_OBJECT(row),
+                                                         "seekey-menu-action"));
         return TRUE;
     }
     return FALSE;
@@ -1093,6 +1107,7 @@ static void menu_activate(GtkApplication *app, gpointer user_data)
         return;
     }
     state->window = gtk_application_window_new(app);
+    g_signal_connect(state->window, "close-request", G_CALLBACK(on_close_request), state);
     g_object_add_weak_pointer(G_OBJECT(state->window),
                               (gpointer *)&state->window);
     gtk_window_set_title(GTK_WINDOW(state->window), "Seekey");
@@ -1177,6 +1192,36 @@ static void menu_activate(GtkApplication *app, gpointer user_data)
     gtk_widget_grab_focus(state->search);
 }
 
+static gboolean run_gtk_menu(MenuState *state, GError **error)
+{
+    if (!state->overlay_running) menu_start_preview(state);
+    menu_theme_defaults(&state->theme);
+    state->actions = g_ptr_array_new_with_free_func(menu_action_free);
+    state->app = gtk_application_new("dev.seekey.Config", G_APPLICATION_NON_UNIQUE);
+    g_signal_connect(state->app, "activate", G_CALLBACK(menu_activate), state);
+    char *argv[] = {"seekey-config", NULL};
+    int status = g_application_run(G_APPLICATION(state->app), 1, argv);
+    menu_stop_preview(state);
+    if (state->window) {
+        /* Destroying the list can change its selection after GTK has already
+         * disposed the search entry. Stop cross-widget callbacks first. */
+        g_signal_handlers_disconnect_by_data(state->list, state);
+        g_signal_handlers_disconnect_by_data(state->search, state);
+        GtkWindow *window = GTK_WINDOW(state->window);
+        g_clear_weak_pointer(&state->window);
+        gtk_window_destroy(window);
+    }
+    g_clear_pointer(&state->font_names, g_ptr_array_unref);
+    g_clear_pointer(&state->actions, g_ptr_array_unref);
+    g_clear_object(&state->app);
+    if (status != 0) {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                    "GUI exited with status %d", status);
+        return FALSE;
+    }
+    return TRUE;
+}
+
 gboolean seekey_config_gui_run(SeekeyConfig *config,
                                gboolean first_desktop_launch,
                                GError **error)
@@ -1184,7 +1229,8 @@ gboolean seekey_config_gui_run(SeekeyConfig *config,
     /* Prefer a real fuzzel menu when the binary is present and usable;
      * the built-in GTK menu below is the fallback. */
     GError *fuzzel_error = NULL;
-    if (seekey_fuzzel_menu_run(config, first_desktop_launch, &fuzzel_error)) {
+    gboolean dirty;
+    if (seekey_fuzzel_menu_run(config, &first_desktop_launch, &dirty, &fuzzel_error)) {
         return TRUE;
     }
     if (fuzzel_error != NULL) {
@@ -1196,27 +1242,8 @@ gboolean seekey_config_gui_run(SeekeyConfig *config,
     MenuState state = {
         .config = config,
         .first_desktop_launch = first_desktop_launch,
+        .dirty = dirty,
         .overlay_running = menu_overlay_is_running(),
     };
-    if (!state.overlay_running) menu_start_preview(&state);
-    /* The fallback menu always uses the built-in theme; with fuzzel
-     * installed, the fuzzel menu above applies the user's fuzzel.ini on
-     * its own. */
-    menu_theme_defaults(&state.theme);
-    state.actions = g_ptr_array_new_with_free_func(menu_action_free);
-    state.app = gtk_application_new("dev.seekey.Config",
-                                    G_APPLICATION_NON_UNIQUE);
-    g_signal_connect(state.app, "activate", G_CALLBACK(menu_activate), &state);
-    char *argv[] = {"seekey-config", NULL};
-    int status = g_application_run(G_APPLICATION(state.app), 1, argv);
-    menu_stop_preview(&state);
-    g_clear_pointer(&state.font_names, g_ptr_array_unref);
-    g_ptr_array_unref(state.actions);
-    g_object_unref(state.app);
-    if (status != 0) {
-        g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
-                    "GUI exited with status %d", status);
-        return FALSE;
-    }
-    return TRUE;
+    return run_gtk_menu(&state, error);
 }

@@ -610,20 +610,12 @@ impl Material {
         let radius = f64::from(b.radius).min(p.size.w / 2.).min(p.size.h / 2.);
         let x = (p.loc.x - crop.loc.x) * scale.x;
         let mut rows = Vec::<Rectangle<i32, Physical>>::new();
-        // Budget fallback must not replace a refused mask with a CPU scanline
-        // raster. At most 32 solid bands per damage rect; small capsules stay exact.
-        let band = (clip.size.h.max(1) as u32).div_ceil(32) as i32;
         for d in damage {
             let Some(d) = d.intersection(clip) else {
                 continue;
             };
-            let end = d.loc.y + d.size.h;
-            let mut top = d.loc.y;
-            while top < end {
-                let y = top;
-                top = top.saturating_add(band).min(end);
-                let h = top - y;
-                let local_y = (f64::from(y) + f64::from(h) * 0.5) / scale.y + crop.loc.y - p.loc.y;
+            for (y, h, center) in flat_bands(clip, d) {
+                let local_y = center / scale.y + crop.loc.y - p.loc.y;
                 let dy = (radius - local_y.min(p.size.h - local_y)).clamp(0., radius);
                 let inset = radius - (radius * radius - dy * dy).sqrt();
                 let left = ((x + inset * scale.x - 0.5).ceil() as i32).max(d.loc.x);
@@ -644,9 +636,40 @@ impl Material {
     }
 }
 
+// Bound fallback work to 32 bands. Sample each band at its original center
+// even when only part of it is damaged, or the rounded ends change on repaint.
+fn flat_bands(
+    clip: Rectangle<i32, Physical>,
+    damage: Rectangle<i32, Physical>,
+) -> impl Iterator<Item = (i32, i32, f64)> {
+    let band = (clip.size.h.max(1) as u32).div_ceil(32) as i32;
+    let start = damage.loc.y - (damage.loc.y - clip.loc.y) % band;
+    let end = damage.loc.y + damage.size.h;
+    (start..end).step_by(band as usize).map(move |top| {
+        let bottom = top.saturating_add(band).min(clip.loc.y + clip.size.h);
+        let y = top.max(damage.loc.y);
+        let center = f64::from(top) + f64::from(bottom - top) * 0.5;
+        (y, bottom.min(end) - y, center)
+    })
+}
+
 #[cfg(test)]
 mod capture_budget_tests {
     use super::*;
+
+    #[test]
+    fn partial_flat_repaint_keeps_the_same_corner_samples() {
+        let clip = Rectangle::new((10, 7).into(), (80, 43).into());
+        let full = flat_bands(clip, clip)
+            .flat_map(|(_, h, center)| std::iter::repeat_n(center, h as usize));
+        let partial = (7..50).map(|y| {
+            let damage = Rectangle::new((10, y).into(), (80, 1).into());
+            let (top, h, center) = flat_bands(clip, damage).next().unwrap();
+            assert_eq!((top, h), (y, 1));
+            center
+        });
+        assert!(full.eq(partial));
+    }
 
     #[test]
     fn refused_resize_drops_old_capture_and_admits_small_receiver_again() {

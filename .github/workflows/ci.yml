@@ -27,16 +27,17 @@ jobs:
           sudo apt-get install --yes --no-install-recommends \
             build-essential clang-tools dbus-x11 desktop-file-utils gettext \
             libevdev-dev libglib2.0-dev-bin libgtk-4-dev libinput-dev libjson-glib-dev \
-            libncurses-dev libudev-dev pkg-config xauth xvfb
+            libncurses-dev libudev-dev libwayland-dev libwayland-bin pkg-config \
+            fonts-dejavu-core fonts-noto-core xauth xvfb
 
       - name: Build
-        run: make -B all
+        run: make -j2 all
 
-      - name: Test
-        run: xvfb-run -a dbus-run-session -- make -B check
+      - name: Test on a private X11 display and D-Bus
+        run: make check
 
       - name: Test isolated niri source preparation and installer
-        run: python3 -m unittest discover -s contrib/niri -p test_installer.py
+        run: make check-niri
 
       - name: Static analysis
         run: scan-build --status-bugs make -B seekey

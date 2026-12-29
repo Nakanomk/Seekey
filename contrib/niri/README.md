@@ -210,8 +210,8 @@ The resting optical path comes from [StackLife](https://github.com/Nakanomk/Stac
 ## Isolated pixel test
 
 Build Seekey with working `gtk4-layer-shell` and make the library available at
-runtime. Put the **tested patched niri** on `PATH` as `niri` for IPC commands.
-From the checkout, use only this wrapper:
+runtime. The wrapper uses the same binary for the compositor and its IPC
+commands, regardless of `PATH`. From the checkout, run:
 
 ```sh
 bash contrib/niri/test-nested.sh /absolute/path/to/patched/niri

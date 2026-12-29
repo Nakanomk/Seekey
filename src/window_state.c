@@ -10,7 +10,7 @@
 static char *state_base_path(void)
 {
     const char *configured = g_getenv("XDG_STATE_HOME");
-    if (configured != NULL && configured[0] != '\0') {
+    if (configured != NULL && g_path_is_absolute(configured)) {
         return g_strdup(configured);
     }
 

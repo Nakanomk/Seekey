@@ -12,7 +12,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 ![Platform: Linux](https://img.shields.io/badge/Platform-Wayland-FCC624.svg)
 ![GTK4](https://img.shields.io/badge/GTK-4-7FE7FE.svg)
-[![Release: v0.3.3](https://img.shields.io/badge/version-0.3.3-44cc11.svg)](https://github.com/Nakanomk/Seekey/releases/tag/v0.3.3)
+[![Release: v0.3.4](https://img.shields.io/badge/version-0.3.4-44cc11.svg)](https://github.com/Nakanomk/Seekey/releases/tag/v0.3.4)
 
 **[English](README.md)** · **[简体中文](README.zh-CN.md)** · **[📖 Wiki](https://github.com/Nakanomk/Seekey/wiki)**
 
@@ -28,33 +28,35 @@ If you want to record a tutorial or something, this would be nice.
 
 ## 🚀 Quick start
 
-With the [build dependencies](https://github.com/Nakanomk/Seekey/wiki/Build-from-Source) installed:
+On Arch Linux, choose [seekey](https://aur.archlinux.org/packages/seekey) (stable)
+or [seekey-git](https://aur.archlinux.org/packages/seekey-git) (tracks `main`)
+from the AUR. Run `seekey --xdg --config-gui` to try the preview.
+
+To try it **without installing**, unpack the [v0.3.4 source](https://github.com/Nakanomk/Seekey/releases/tag/v0.3.4),
+install the [build dependencies](https://github.com/Nakanomk/Seekey/wiki/Build-from-Source) and run:
 
 ```sh
-# 1 - Just Install
-./install.sh
-./install.sh --uninstall # No...
-
-# 2 - Build && Use
 make
-./seekey --config seekey.ini.example --validate-config 
-./seekey --xdg --config-gui # if you prefer terminals
-./seekey --xdg # if you are ready
+./seekey --config seekey.ini.example --validate-config
+./seekey --xdg --config-gui
 ```
 
-See the [example INI](seekey.ini.example) for a starting point.
+Prefer a terminal? Use `--config-tui` instead. When you're ready to show live
+input, run `./seekey --xdg`. See the [example INI](seekey.ini.example) for a starting point.
 
-> **Preview works, but no keys appear live?** Seekey needs **both** OS permission
-> to read the device and login1 verification of the capture process's **own**
-> active, unlocked, local session on that device's seat. A session ID in the
-> environment cannot authorize a sessionless service. The installer does not
-> grant device access; ask your administrator about local policy.
+> **Preview works, but no keys appear live?** Seekey needs OS permission to read
+> the device and an active, unlocked local login on its seat. The installer
+> doesn't grant device access. A Wayland app launched by a systemd
+> user service (such as `niri-session`) can also use the display session login1
+> selects for its user when the process has no session of its own. This fallback
+> pauses if the user is logged in on multiple seats. Setting `XDG_SESSION_ID`
+> alone cannot grant access. No cgroup changes are needed.
 
 ## 🌟 Highlights
 
 | Try this | What you'll see |
 |---|---|
-| Show a click | `--show-mouse` adds mouse buttons, touchpad taps and scrolling to bubbles. Moving the pointer alone draws nothing. |
+| Show a click | `--show-mouse` adds mouse buttons, touchpad taps and scrolling. Scrolling up or down shows the direction without a count. Pointer movement alone draws nothing. |
 | Switch to the cat | `--visual-mode bongocat` highlights held keys on 105 fixed US key positions, independent of your layout or input method. |
 | Match your desktop | Choose a theme or use Matugen's native JSON. A dynamic theme or `@matugen:` color follows valid palette changes; a bad update keeps the last good colors. |
 | Shape a bubble | `key-radius=auto` makes a capsule; `0`–`80` changes flat corners only. `swap-accent-edge` exchanges fill and edge, including the glass tint. Inherited text adjusts for contrast; explicit text colors stay put. |
@@ -69,9 +71,8 @@ or an exhausted rendering budget also keep the flat look.
 
 ## 📦 Install
 
-> If you want a quick start, just scroll above and see [Quick start](##🚀 Quick start)
-
-Run `./install.sh` from the release source to build and install under `~/.local`,
+If you installed an AUR package, use your package manager for upgrades and removal.
+For a source install, run `./install.sh` to build and install under `~/.local`,
 including the desktop entry. Use `--system` for `/usr/local`; `--uninstall` reverses
 an install (add `--system` for a system install). Even a user install may request
 sudo for missing dependencies or old rule cleanup. The [installer](install.sh)
@@ -83,7 +84,7 @@ replace niri.
 1. **Check both rule locations.** The old `70-seekey-input.rules` requested
    `uaccess` for *all* input event devices, not just for Seekey. Earlier installs
    used `99-seekey.rules` and the `input` group. On install or uninstall, the
-   v0.3.3 script removes only exact shipped copies in `/etc/udev/rules.d/`.
+   current script removes only exact shipped copies in `/etc/udev/rules.d/`.
    It leaves custom files, symlinks and group memberships alone. `--no-input`
    skips even this check and leaves any rules in place.
 2. **Use the package manager for package-owned rules.** If a copy is in
@@ -105,6 +106,12 @@ replace niri.
 | Change a setting | [Example INI](seekey.ini.example) · [Field reference](https://github.com/Nakanomk/Seekey/wiki/Configuration-Reference) · [GUI](https://github.com/Nakanomk/Seekey/wiki/GUI-Editor) · [TUI](https://github.com/Nakanomk/Seekey/wiki/TUI-Editor) |
 | Change the look | [Themes and icons](https://github.com/Nakanomk/Seekey/wiki/Themes-and-Icons) · [Matugen](https://github.com/Nakanomk/Seekey/wiki/Matugen-Integration) · [StackLife on niri](contrib/niri/README.md) |
 | Contribute | [Architecture](https://github.com/Nakanomk/Seekey/wiki/Architecture) · [Testing](https://github.com/Nakanomk/Seekey/wiki/Testing) · [Translations](https://github.com/Nakanomk/Seekey/wiki/Translations) |
+
+`make check` runs the C and GTK tests on a private display and bus (Xvfb,
+`xauth`, `dbus-run-session`). `make check-all` also tests both installers
+(Python, Cargo and bubblewrap with user namespaces). For the optional
+[pixel test](contrib/niri/README.md#isolated-pixel-test), run
+`make check-optics NIRI=/path/to/patched/niri`.
 
 ---
 

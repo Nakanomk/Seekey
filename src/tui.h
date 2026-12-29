@@ -33,7 +33,8 @@ typedef struct {
     const char *max_name; /* Optional named final step after the numeric range. */
     char *string_target;
     gsize string_size;
-    SeekeyConfig *ink_config; /* Only foreground fields distinguish auto from a pinned color. */
+    SeekeyConfig *style_config; /* Non-NULL for fields that can follow Matugen roles. */
+    gsize style_slot;
     char default_string[128];
     const char **choices;
     guint choice_count;
@@ -51,7 +52,7 @@ void   tui_adjust_field(TuiField *field, int direction);
 int    tui_nearest_color_index(const char *hex);
 gboolean tui_color_value_valid(const char *value);
 gboolean tui_field_input_valid(const TuiField *field, const char *value);
-void tui_field_apply_input(TuiField *field, const char *value);
+gboolean tui_field_apply_input(TuiField *field, const char *value);
 void   tui_reset_field(TuiField *field);
 void   tui_build_fields(TuiField *out, size_t *out_count, SeekeyConfig *config);
 

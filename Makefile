@@ -64,18 +64,23 @@ POTFILE := po/$(DOMAIN).pot
 MO_FILES := $(patsubst %,locale/%/LC_MESSAGES/$(DOMAIN).mo,\
              $(shell cat $(LINGUAS_FILE) 2>/dev/null))
 
-# Test target uses the same flags but defines SEEKEY_TEST so tui.c
-# skips its ncurses-using code; input fixtures use libevdev without devices.
+# Unity v2.7.0 (ThrowTheSwitch/Unity b6763fbd9cedfacaa89e2ad9fd00d615a234e355).
+# Keep assertions enabled, including for the private GLib/D-Bus fixtures.
 TEST_BIN := build/test_runner
 PRIVACY_TEST_BIN := build/test_privacy_settings
-TEST_DEFS := -DSEEKEY_TEST -DG_DISABLE_ASSERT
-TEST_CFLAGS := $(WARNINGS) -O2 -g -Isrc -Itests/vendor/unity $(TEST_DEFS) \
-                $(shell $(PKG_CONFIG) --cflags glib-2.0 gobject-2.0 gio-2.0 gtk4 json-glib-1.0 libevdev libudev $(TOUCHPAD_PKG))
-TEST_SRCS := tests/test_main.c tests/test_config.c tests/test_tui.c \
+TEST_CFLAGS := $(CFLAGS) -Isrc -Itests/vendor/unity -DSEEKEY_TEST -UG_DISABLE_ASSERT
+TEST_HEADERS := $(wildcard src/*.h tests/*.h tests/vendor/unity/*.h)
+TEST_SRCS := tests/test_main.c tests/test_config.c tests/test_tui.c tests/test_gui.c \
              tests/test_keynames.c tests/test_bongo.c tests/test_input.c tests/test_style.c \
              tests/test_window_state.c tests/test_runtime_lock.c \
              tests/test_preview_session.c tests/test_helpers.c tests/test_input_seat.c tests/test_session_guard.c
-TEST_LDLIBS := $(shell $(PKG_CONFIG) --libs glib-2.0 gobject-2.0 gio-2.0 json-glib-1.0 gtk4 libevdev libudev $(TOUCHPAD_PKG)) -lm
+# Only the TUI and login1 guard need a separate test build. The GUI, input
+# and seat fixtures include the implementations directly.
+TEST_SRCS += tests/vendor/unity/unity.c src/tui.c src/session_guard.c
+TEST_OBJ := src/config.o src/style.o src/keynames.o src/window_state.o src/runtime_lock.o \
+            src/preview_session.o src/privacy_settings.o src/bongo.o src/bongo_layout.o \
+            src/fuzzel_menu.o src/layer_shell.o
+PRIVACY_TEST_OBJ := src/privacy_settings.o src/config.o src/preview_session.o src/runtime_lock.o
 
 OVERLAY_TEST_BIN := build/test_input_overlay
 OVERLAY_TEST_OBJ := $(filter-out src/main.o src/input.o,$(OBJ))
@@ -85,18 +90,20 @@ OVERLAY_TEST_WRAPS := libevdev_next_event libevdev_new_from_fd \
                       libinput_get_event libinput_next_event_type libinput_event_get_type \
                       libinput_event_destroy libinput_get_fd libinput_dispatch
 
-.PHONY: all clean install uninstall check format pot mo
+.PHONY: all clean install uninstall format pot mo check check-unit check-overlay check-privacy \
+        check-meta check-niri check-installer check-all check-optics check-frames
 
 all: $(TARGET) $(MO_FILES)
 
 $(TARGET): $(OBJ)
 	$(CC) $(LDFLAGS) $(OBJ) -o $@ $(LDLIBS)
 
-%.o: %.c src/seekey.h src/bongo.h src/bongo_layout.h src/config.h src/gui.h src/style.h src/preview_session.h src/privacy_settings.h src/runtime_lock.h src/session_guard.h src/input_seat.h src/tui.h src/window_state.h
-	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+-include $(OBJ:.o=.d)
 
-src/glass.o: $(GLASS_H) src/glass.h src/config.h
-src/main.o: src/glass.h
+%.o: %.c Makefile
+	$(CC) $(CPPFLAGS) $(CFLAGS) -MMD -MP -c $< -o $@
+
+src/glass.o: $(GLASS_H)
 
 $(GLASS_H): $(GLASS_XML)
 	@mkdir -p $(@D)
@@ -162,34 +169,54 @@ format:
 	}
 	clang-format --style=file -i src/*.c src/*.h tests/*.c tests/*.h
 
-$(TEST_BIN): $(TEST_SRCS) tests/vendor/unity/unity.c src/config.c src/style.c src/tui.c src/keynames.c src/window_state.c src/runtime_lock.c src/preview_session.c src/privacy_settings.c src/privacy_settings.h src/session_guard.c src/session_guard.h src/input_seat.c src/input_seat.h src/bongo.c src/bongo.h src/bongo_layout.c src/bongo_layout.h src/input.c src/seekey.h
+$(TEST_BIN): $(TEST_SRCS) $(TEST_OBJ) $(TEST_HEADERS) src/gui.c src/input.c src/input_seat.c | $(TARGET)
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(TEST_SRCS) tests/vendor/unity/unity.c \
-	    src/config.c src/style.c src/tui.c src/keynames.c src/window_state.c src/runtime_lock.c src/preview_session.c src/privacy_settings.c src/session_guard.c src/bongo.c src/bongo_layout.c \
-	    $(LDFLAGS) -o $@ $(TEST_LDLIBS)
+	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $(TEST_SRCS) $(TEST_OBJ) $(LDFLAGS) -o $@ $(LDLIBS)
 
-$(PRIVACY_TEST_BIN): tests/test_privacy_settings.c src/privacy_settings.o src/config.o src/preview_session.o src/runtime_lock.o $(TARGET)
+$(PRIVACY_TEST_BIN): tests/test_privacy_settings.c $(PRIVACY_TEST_OBJ) $(TEST_HEADERS) | $(TARGET)
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) -UG_DISABLE_ASSERT $< src/privacy_settings.o src/config.o src/preview_session.o src/runtime_lock.o \
-	    $(LDFLAGS) -o $@ $(TEST_LDLIBS)
+	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) $< $(PRIVACY_TEST_OBJ) \
+	    $(LDFLAGS) -Wl,--wrap=stat -o $@ $(LDLIBS)
 
-$(OVERLAY_TEST_BIN): $(OVERLAY_TEST_SRCS) tests/test_overlay_window.h tests/test_input_fixture.h tests/test_input_worker.inc \
+$(OVERLAY_TEST_BIN): $(OVERLAY_TEST_SRCS) $(TEST_HEADERS) tests/test_input_worker.inc \
                      tests/test_input_frames.inc src/main.c src/input.c $(OVERLAY_TEST_OBJ)
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(TEST_CFLAGS) -DSEEKEY_TEST_OVERLAY $(OVERLAY_TEST_SRCS) \
 	    $(OVERLAY_TEST_OBJ) $(LDFLAGS) $(foreach fn,$(OVERLAY_TEST_WRAPS),-Wl,--wrap=$(fn)) \
-	    -o $@ $(LDLIBS) -lm
+	    -o $@ $(LDLIBS)
 
-check: $(TARGET) $(TEST_BIN) $(OVERLAY_TEST_BIN) $(PRIVACY_TEST_BIN)
-	./$(TEST_BIN)
-	./$(OVERLAY_TEST_BIN)
-	./$(PRIVACY_TEST_BIN)
-	bash -n install.sh
+check: check-unit check-overlay check-privacy check-meta
+
+check-unit: $(TEST_BIN)
+check-overlay: $(OVERLAY_TEST_BIN)
+check-unit check-overlay:
+	bash tests/run-gtk.sh ./$<
+
+check-privacy: $(PRIVACY_TEST_BIN)
+	env -u SEEKEY_TEST_PRIVATE_BUS -u SEEKEY_TEST_DELEGATE ./$<
+
+check-meta:
+	@for script in install.sh tests/*.sh contrib/niri/*.sh; do bash -n "$$script" || exit 1; done
 	msgfmt --check --check-accelerators=_ -o /dev/null po/zh_CN.po
 	@if command -v desktop-file-validate >/dev/null 2>&1; then \
 	    desktop-file-validate data/dev.seekey.desktop; \
 	fi
 
+check-niri:
+	python3 -B -m unittest discover -s contrib/niri -p test_installer.py
+
+check-installer:
+	bash tests/test_installer_input.sh
+
+check-all: check check-niri check-installer
+
+# Opt-in: the compositor needs a local patched build; frame timing needs an idle host.
+check-optics: $(TARGET)
+	bash contrib/niri/test-nested.sh "$(NIRI)"
+
+check-frames: $(OVERLAY_TEST_BIN)
+	bash tests/run-gtk.sh ./$< --frame-sample
+
 clean:
-	rm -f $(TARGET) $(OBJ) $(TEST_BIN) $(OVERLAY_TEST_BIN) $(PRIVACY_TEST_BIN) $(RESOURCE_SRC) $(GLASS_H) $(GLASS_C)
+	rm -f $(TARGET) $(OBJ) $(OBJ:.o=.d) $(TEST_BIN) $(OVERLAY_TEST_BIN) $(PRIVACY_TEST_BIN) $(RESOURCE_SRC) $(GLASS_H) $(GLASS_C)
 	rm -rf locale

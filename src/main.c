@@ -11,6 +11,10 @@
 #include "window_state.h"
 
 #include <cairo.h>
+#ifdef GDK_WINDOWING_WAYLAND
+#include <gdk/wayland/gdkwayland.h>
+#include <wayland-client.h>
+#endif
 #include <linux/input-event-codes.h>
 #include <locale.h>
 #include <stdlib.h>
@@ -343,6 +347,10 @@ static gboolean try_merge_last_bubble(AppState *state, const KeyEventMessage *ev
                               strcmp(state->last_combo, event->combo) != 0)))
         return FALSE;
 
+    refresh_bubble(state->last_bubble, g_get_monotonic_time());
+    /* Keep the direction visible across worker batches without an xN label. */
+    if (seekey_is_vertical_scroll(event->code)) return TRUE;
+
     state->last_bubble_count += MIN(G_MAXUINT - state->last_bubble_count,
                                     event->occurrences);
     if (event->is_mouse) {
@@ -353,7 +361,6 @@ static gboolean try_merge_last_bubble(AppState *state, const KeyEventMessage *ev
         gtk_label_set_text(GTK_LABEL(state->last_bubble->widget), label);
     }
 
-    refresh_bubble(state->last_bubble, g_get_monotonic_time());
     return TRUE;
 }
 
@@ -466,7 +473,8 @@ static void on_key_event(const KeyEventMessage *event, gpointer user_data)
     GtkWidget *widget;
     if (event->is_mouse) {
         widget = seekey_mouse_bubble_new(&state->config, event->code);
-        if (event->occurrences > 1) seekey_mouse_bubble_set_count(widget, event->occurrences);
+        if (event->occurrences > 1 && !seekey_is_vertical_scroll(event->code))
+            seekey_mouse_bubble_set_count(widget, event->occurrences);
     } else {
         widget = seekey_bubble_label_new(event->combo);
         gtk_label_set_ellipsize(GTK_LABEL(widget), PANGO_ELLIPSIZE_END);
@@ -812,7 +820,12 @@ static void activate(GtkApplication *app, gpointer user_data)
         /* A permanent input-group grant is not evidence that this login is
          * active. Start with no device handles until login1 attests the seat. */
         watch_privacy_before_capture(state);
-        state->session = seekey_session_guard_new(session_changed, state);
+        int wayland_fd = -1;
+#ifdef GDK_WINDOWING_WAYLAND
+        if (GDK_IS_WAYLAND_DISPLAY(display))
+            wayland_fd = wl_display_get_fd(gdk_wayland_display_get_wl_display(display));
+#endif
+        state->session = seekey_session_guard_new(wayland_fd, session_changed, state);
         g_print(_("seekey: input waits for login1 to verify an active, unlocked local session\n"));
     }
 

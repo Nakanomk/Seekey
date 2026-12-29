@@ -149,9 +149,10 @@ gboolean seekey_preview_config_equal(const SeekeyConfig *a,
         }
     }
     /* Equal pixels now may follow different roles at the next palette update. */
-    if (!g_str_equal(seekey_config_ink_source(a, FALSE), seekey_config_ink_source(b, FALSE)) ||
-        !g_str_equal(seekey_config_ink_source(a, TRUE), seekey_config_ink_source(b, TRUE)))
-        return FALSE;
+    for (gsize i = 0; i < SEEKEY_THEME_COLOR_COUNT; i++) {
+        if (!g_str_equal(seekey_config_style_source(a, i),
+                         seekey_config_style_source(b, i))) return FALSE;
+    }
     return TRUE;
 }
 
@@ -257,8 +258,12 @@ static gboolean write_preview_config(SeekeyPreviewSession *session,
                                      GError **error)
 {
     SeekeyConfig preview = *config;
-    g_strlcpy(preview.config_path, session->config_path,
-              sizeof(preview.config_path));
+    if (g_strlcpy(preview.config_path, session->config_path,
+                  sizeof(preview.config_path)) >= sizeof(preview.config_path)) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FILENAME_TOO_LONG,
+                            _("Config path is too long."));
+        return FALSE;
+    }
     return seekey_config_save(&preview, error);
 }
 

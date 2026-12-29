@@ -69,9 +69,9 @@ layer-shell=auto
 # The matugen preset follows the selected palette file; see the end of this example.
 theme=default
 
-# Stack consecutive matching shortcuts, mouse buttons or scroll directions as xN.
-# Repeated physical presses extend the bubble's lifetime; kernel autorepeat is not
-# a new press. Wheels count detents; touchpad/high-resolution-only scrolling counts pulses.
+# Stack consecutive matching shortcuts, mouse buttons or horizontal scrolls as xN.
+# Vertical scrolling shows only the direction: another scroll in the same direction
+# refreshes the bubble without a count. Kernel autorepeat is not a new press.
 merge-repeats=true
 
 # Update a modifier-only bubble when more modifiers or a non-modifier key is
